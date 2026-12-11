@@ -47,6 +47,7 @@
         }
        }
       ],
+      "fingerprint": "5F:0A:3E:8B:1C:27:9D:44:B6:E1:72:C8:0D:35:9A:F4:6B:E8:21:7C:D3:90:4E:AB:15:66:F2:8D:3C:71:B9:02",
       "key": "RSA (4096 bits)"
      }
     }
@@ -96,6 +97,7 @@
        }
       }
      ],
+     "fingerprint": "5F:0A:3E:8B:1C:27:9D:44:B6:E1:72:C8:0D:35:9A:F4:6B:E8:21:7C:D3:90:4E:AB:15:66:F2:8D:3C:71:B9:02",
      "key": "RSA (4096 bits)"
     }
    },
@@ -285,12 +287,14 @@
      },
      "settings": {
       "http": {
+       "body_min_rate": 256,
        "body_read_timeout": 30,
        "discard_unsafe_fields": true,
        "header_read_timeout": 30,
        "idle_timeout": 180,
        "log_route": true,
        "max_body_size": 8388608,
+       "send_min_rate": 16384,
        "send_timeout": 30,
        "server_version": false
       }
@@ -580,6 +584,7 @@
     "summary": "Global settings",
     "value": {
      "http": {
+      "body_min_rate": 256,
       "body_read_timeout": 30,
       "compression": null,
       "compressors": [
@@ -605,6 +610,7 @@
       "idle_timeout": 180,
       "log_route": true,
       "max_body_size": 8388608,
+      "send_min_rate": 16384,
       "send_timeout": 30,
       "server_version": false,
       "static": {
@@ -624,6 +630,7 @@
    "configSettingsHttp": {
     "summary": "HTTP settings",
     "value": {
+     "body_min_rate": 256,
      "body_read_timeout": 30,
      "compression": {
       "compressors": [
@@ -653,6 +660,7 @@
      "idle_timeout": 180,
      "log_route": true,
      "max_body_size": 8388608,
+     "send_min_rate": 16384,
      "send_timeout": 30,
      "server_version": false,
      "static": {
@@ -811,12 +819,18 @@
    "status": {
     "summary": "Regular status object",
     "value": {
+     "access_log": {
+      "lost": 0,
+      "path": "/var/log/unit/access.log"
+     },
      "applications": {
       "wp": {
        "processes": {
+        "detached": 0,
         "idle": 0,
         "running": 9,
-        "starting": 1
+        "starting": 1,
+        "unaccounted": 0
        },
        "requests": {
         "active": 15
@@ -846,14 +860,31 @@
      }
     }
    },
+   "statusAccessLog": {
+    "summary": "Regular access log status object",
+    "value": {
+     "lost": 0,
+     "path": "/var/log/unit/access.log"
+    }
+   },
+   "statusAccessLogLost": {
+    "summary": "Access log records dropped by the writer",
+    "value": 0
+   },
+   "statusAccessLogPath": {
+    "summary": "Path of the configured access log",
+    "value": "/var/log/unit/access.log"
+   },
    "statusApplications": {
     "summary": "Regular applications status object",
     "value": {
      "wp": {
       "processes": {
+       "detached": 0,
        "idle": 0,
        "running": 9,
-       "starting": 1
+       "starting": 1,
+       "unaccounted": 0
       },
       "requests": {
        "active": 15
@@ -865,9 +896,11 @@
     "summary": "Regular app status object",
     "value": {
      "processes": {
+      "detached": 0,
       "idle": 0,
       "running": 9,
-      "starting": 1
+      "starting": 1,
+      "unaccounted": 0
      },
      "requests": {
       "active": 15
@@ -877,9 +910,11 @@
    "statusApplicationsAppProcesses": {
     "summary": "Regular app processes status object",
     "value": {
+     "detached": 0,
      "idle": 0,
      "running": 9,
-     "starting": 1
+     "starting": 1,
+     "unaccounted": 0
     }
    },
    "statusApplicationsAppRequests": {
@@ -1004,11 +1039,14 @@
     }
    },
    "bundleName": {
-    "description": "A certificate bundle's name",
+    "description": "A certificate bundle's name.  It is not empty, it is 255 bytes or less, and it does not start with \".\" (such names are reserved for the certificate store).  An invalid name gives 400 on PUT and DELETE.",
     "in": "path",
     "name": "bundleName",
     "required": true,
     "schema": {
+     "maxLength": 255,
+     "minLength": 1,
+     "pattern": "^[^.].*",
      "type": "string"
     }
    },
@@ -1118,6 +1156,16 @@
      }
     },
     "description": "OK; the value was updated."
+   },
+   "responsePayloadTooLarge": {
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/jsonErrorMessage"
+      }
+     }
+    },
+    "description": "Payload Too Large.  The certificate bundle is over 1 MiB."
    }
   },
   "schemas": {
@@ -1133,6 +1181,10 @@
     "properties": {
      "chain": {
       "$ref": "#/components/schemas/certBundleChain"
+     },
+     "fingerprint": {
+      "description": "SHA-256 fingerprint of the first certificate in the bundle, in the form `openssl x509 -fingerprint -sha256` prints it: uppercase hex, a colon between the bytes.",
+      "type": "string"
      },
      "key": {
       "description": "Certificate bundle's key type, i. e. RSA, ECDSA, etc.",
@@ -1252,6 +1304,10 @@
      "format": {
       "default": "$remote_addr - - [$time_local] \"$request_line\" $status $body_bytes_sent \"$header_referer\" \"$header_user_agent\"",
       "description": "Sets the log format. Besides arbitrary text, can contain any variables Unit supports.",
+      "type": "string"
+     },
+     "if": {
+      "description": "Condition that must be true for a request to be logged. The value is a template string; it is false when it renders to an empty string, `0`, `false`, `null`, or `undefined`, and true otherwise. A leading `!` negates the result. A condition that cannot be rendered, such as a JS expression that throws, is not true: the request is not logged. A JS expression that throws is reported in the error log.",
       "type": "string"
      },
      "path": {
@@ -1456,6 +1512,10 @@
       "properties": {
        "requests": {
         "description": "Maximum number of requests an app process can serve.",
+        "type": "integer"
+       },
+       "start_timeout": {
+        "description": "Time in seconds an application process may take to announce itself before Unit fails the start request; 0, the default, means no limit.",
         "type": "integer"
        },
        "timeout": {
@@ -1829,6 +1889,10 @@
        "component": {
         "description": "Path to wasm wasi component application.",
         "type": "string"
+       },
+       "execution_timeout": {
+        "description": "Time in seconds a component may run for one request before Unit stops it; 0, the default, means no limit. Unit answers 500 if the component has not begun its response; once its headers are sent, the client sees a truncated response instead. This bounds the guest, not the request: it runs from the guest's first instruction until it returns, waits inside host calls included. To bound what the client waits for, use limits/timeout, which answers 503.",
+        "type": "integer"
        }
       },
       "required": [
@@ -2324,6 +2388,20 @@
    "configSettingsHttp": {
     "description": "An object whose options represent global HTTP settings in Unit.",
     "properties": {
+     "body_buffer_size": {
+      "default": 16384,
+      "description": "Maximum number of bytes of a client\u2019s request body that Unit keeps in memory.  A larger body is stored in a temporary file.  On 32-bit platforms, less than 2147483648.",
+      "format": "int64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "body_min_rate": {
+      "default": 0,
+      "description": "Minimum rate of the client request body, in bytes per second.  Only HTTP/1 connections use this check.  The check starts after a grace time.  The grace time is equal to `body_read_timeout`.  After the grace time, if the client sent fewer bytes than `body_min_rate` multiplied by the elapsed seconds, Unit sends 408 and closes the connection.  The rate is checked for each window of at least the grace time, so bytes sent early give no credit later.  Unit counts the body bytes that it reads after the request header. The read that completes the body is not checked, because the body is then complete.  If `body_read_timeout` is 0, there is no grace time.  Each read is then checked against the time since the previous read, or since Unit started to read the body.  A `body_read_timeout` of 0 also turns off the timer that stops a client that sends nothing.  The check runs only when a read completes, so a client that stops sending is then never stopped.  A `body_min_rate` of 0 disables the check.  Use the value 256 to stop slow clients (\"slow POST\").",
+      "maximum": 2147483647,
+      "minimum": 0,
+      "type": "integer"
+     },
      "body_read_timeout": {
       "default": 30,
       "description": "Maximum number of seconds to read data from the body of a client\u2019s request.",
@@ -2348,6 +2426,20 @@
       "description": "Maximum number of seconds between requests in a keep-alive connection.",
       "type": "integer"
      },
+     "large_header_buffer_size": {
+      "default": 8192,
+      "description": "Size in bytes of each buffer for a request header that does not fit in the first 2048 bytes.  A header field must fit in one buffer.  On 32-bit platforms, less than 2147483648.",
+      "format": "int64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "large_header_buffers": {
+      "default": 4,
+      "description": "Maximum number of buffers of `large_header_buffer_size` bytes for a request header. On 32-bit platforms, less than 2147483648.",
+      "format": "int64",
+      "minimum": 0,
+      "type": "integer"
+     },
      "log_route": {
       "default": false,
       "description": "Enables or disables router logging.",
@@ -2355,7 +2447,16 @@
      },
      "max_body_size": {
       "default": 8388608,
-      "description": "Maximum number of bytes in the body of a client\u2019s request.",
+      "description": "Maximum number of bytes in the body of a client\u2019s request.  On 32-bit platforms, less than 2147483648.",
+      "format": "int64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "send_min_rate": {
+      "default": 0,
+      "description": "Minimum rate at which the client reads the response, in bytes per second.  Only HTTP/1 connections use this check. Unit measures only the time when response data waits for the client.  The check starts after a grace time. The grace time is equal to `send_timeout`.  After the grace time, if the client accepted fewer bytes than `send_min_rate` multiplied by the elapsed seconds, Unit closes the connection. The rate is checked for each window of at least the grace time. Unit counts the bytes that the kernel accepts into the socket send buffer.  The kernel sizes this buffer to the link, so the measured rate is near the real download rate of the client.  A floor above the bandwidth of honest slow clients stops their downloads.  Use a small value, for example 16384.  If `send_timeout` is 0, there is no grace time.  Each write is then checked against the time since the previous write, but only the time when response data waits for the client is counted.  A `send_timeout` of 0 also turns off the timer that stops a client that reads nothing.  The check runs only when a write completes, so a client that stops reading is then never stopped.  A `send_min_rate` of 0 disables the check.  WebSocket connections do not use this check.",
+      "maximum": 2147483647,
+      "minimum": 0,
       "type": "integer"
      },
      "send_timeout": {
@@ -2385,6 +2486,9 @@
       "$ref": "#/components/schemas/configSettingsHttpCompressionTypes"
      }
     },
+    "required": [
+     "compressors"
+    ],
     "type": "object"
    },
    "configSettingsHttpCompressionCompressors": {
@@ -2401,7 +2505,9 @@
        "type": "integer"
       },
       "min_length": {
-       "description": "Minimum amount of data to consider for compressing.",
+       "description": "Minimum amount of data to consider for compressing. It applies only to a response of known length; a response of unknown length is compressed whatever its size. On 32-bit platforms, less than 2147483648.",
+       "format": "int64",
+       "minimum": 0,
        "type": "integer"
       }
      },
@@ -2421,7 +2527,9 @@
     "type": "integer"
    },
    "configSettingsHttpCompressionCompressorsCompressorMinLength": {
-    "description": "An integer describing the minimum length of data to consider ofr compression.",
+    "description": "An integer describing the minimum length of data to consider ofr compression.  On 32-bit platforms, less than 2147483648.",
+    "format": "int64",
+    "minimum": 0,
     "type": "integer"
    },
    "configSettingsHttpCompressionTypes": {
@@ -2554,6 +2662,9 @@
    "status": {
     "description": "Represents Unit's loaded language modules and usage statistics.",
     "properties": {
+     "access_log": {
+      "$ref": "#/components/schemas/statusAccessLog"
+     },
      "applications": {
       "$ref": "#/components/schemas/statusApplications"
      },
@@ -2568,6 +2679,21 @@
      },
      "telemetry": {
       "$ref": "#/components/schemas/statusTelemetry"
+     }
+    },
+    "type": "object"
+   },
+   "statusAccessLog": {
+    "description": "Represents the access log's write health. The object is omitted unless the configuration has an access log, so its absence is how a client tells a log that is off from a log that lost nothing.",
+    "properties": {
+     "lost": {
+      "description": "Records dropped because the record could not be built or the write did not complete. Cumulative for the live log.",
+      "format": "int64",
+      "type": "integer"
+     },
+     "path": {
+      "description": "Path of the configured access log.",
+      "type": "string"
      }
     },
     "type": "object"
@@ -2594,6 +2720,11 @@
    "statusApplicationsAppProcesses": {
     "description": "Represents Unit's per-app process statistics.",
     "properties": {
+     "detached": {
+      "description": "App processes that answered a request and kept running, such as a PHP script after `fastcgi_finish_request()`. They are counted in `running`, never in `idle`, and hold their slot under `processes/max` until the work ends.",
+      "format": "int64",
+      "type": "integer"
+     },
      "idle": {
       "description": "Current idle app processes.",
       "type": "integer"
@@ -2604,6 +2735,11 @@
      },
      "starting": {
       "description": "Current starting app processes.",
+      "type": "integer"
+     },
+     "unaccounted": {
+      "description": "App processes Unit started and can no longer see: a worker that a `limits/start_timeout` deadline gave up on is still running, but never announced itself, so Unit has no pid for it. They count against `processes/max` until they announce themselves after all, or exit.",
+      "format": "int64",
       "type": "integer"
      }
     },
@@ -2739,14 +2875,14 @@
    "name": "Apache 2.0",
    "url": "https://www.apache.org/licenses/LICENSE-2.0.html"
   },
-  "title": "FreeUnit 1.36.1 (ex NGINX Unit)",
+  "title": "FreeUnit 1.37.3 (ex NGINX Unit)",
   "version": "0.2.0"
  },
  "openapi": "3.0.0",
  "paths": {
   "/certificates": {
    "get": {
-    "description": "Retrieves the entire `/certificates` section that represents Unit's [stored certificates](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the entire `/certificates` section that represents Unit's [stored certificates](https://docs.freeunit.org/certificates/).",
     "operationId": "getCerts",
     "responses": {
      "200": {
@@ -2777,7 +2913,7 @@
   },
   "/certificates/{bundleName}": {
    "get": {
-    "description": "Retrieves the bundle description that represents Unit's [stored certificate bundle] (https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the bundle description that represents Unit's [stored certificate bundle] (https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundle",
     "parameters": [
      {
@@ -2810,7 +2946,7 @@
     ]
    },
    "put": {
-    "description": "Creates or overwrites the [stored certificate bundle] (https://unit.nginx.org/certificates/) in Unit.",
+    "description": "Creates the [stored certificate bundle] (https://docs.freeunit.org/certificates/) in Unit, or replaces it in place when the name exists.  The body is a PEM bundle: the server certificate first, then its chain, then the private key.  Main writes the bundle to a temporary file and renames it over the old one.  When the current configuration names the bundle, the controller applies the configuration again before it answers with `Certificate chain updated.`; new handshakes get the new certificate, accepted connections finish with the old one. Otherwise the answer is `Certificate chain uploaded.`.  A bundle whose key does not belong to the first certificate is refused with 400 `Invalid certificate.`, a name that starts with `.` or is over 255 bytes with 400 `Invalid certificate name.`, and a bundle over 1 MiB with 413 `Certificate bundle is too large.`; the old bundle stays in use. 500 `Certificate stored but not applied.` means the bundle is on disk, but the router refused the configuration with it and keeps the old certificate.  A bundle with the same certificates as the stored one is not stored again and causes no reconfiguration; the answer is the one a store gives.  The request waits while a reconfiguration is in progress, as a configuration change does.",
     "operationId": "putCertBundle",
     "parameters": [
      {
@@ -2838,11 +2974,14 @@
      "404": {
       "$ref": "#/components/responses/responseNotFound"
      },
+     "413": {
+      "$ref": "#/components/responses/responsePayloadTooLarge"
+     },
      "500": {
       "$ref": "#/components/responses/responseInternalError"
      }
     },
-    "summary": "Create or overwrite the actual certificate bundle",
+    "summary": "Create or replace the actual certificate bundle",
     "tags": [
      "certificates"
     ]
@@ -2851,7 +2990,7 @@
   },
   "/certificates/{bundleName}/chain": {
    "get": {
-    "description": "Retrieves the bundle chain from a [stored certificate bundle](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the bundle chain from a [stored certificate bundle](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChain",
     "parameters": [
      {
@@ -2887,7 +3026,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}": {
    "get": {
-    "description": "Retrieves the individual certificate from a [stored certificate bundle](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the individual certificate from a [stored certificate bundle](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCert",
     "parameters": [
      {
@@ -2926,7 +3065,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/issuer": {
    "get": {
-    "description": "Retrieves the issuer object from a [stored certificate](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the issuer object from a [stored certificate](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertIssuer",
     "parameters": [
      {
@@ -2965,7 +3104,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/issuer/common_name": {
    "get": {
-    "description": "Retrieves the common name from a [stored certificate's issuer](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the common name from a [stored certificate's issuer](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertIssuerCN",
     "parameters": [
      {
@@ -3004,7 +3143,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/issuer/country": {
    "get": {
-    "description": "Retrieves the country code from a [stored certificate's issuer](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the country code from a [stored certificate's issuer](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertissuerCountry",
     "parameters": [
      {
@@ -3043,7 +3182,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/issuer/organization": {
    "get": {
-    "description": "Retrieves the organization name from a [stored certificate's issuer](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the organization name from a [stored certificate's issuer](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertIssuerOrg",
     "parameters": [
      {
@@ -3082,7 +3221,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/issuer/state_or_province": {
    "get": {
-    "description": "Retrieves the state or province code from a [stored certificate's issuer](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the state or province code from a [stored certificate's issuer](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertIssuerState",
     "parameters": [
      {
@@ -3121,7 +3260,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/subject": {
    "get": {
-    "description": "Retrieves the subject from a [stored certificate](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the subject from a [stored certificate](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertSubj",
     "parameters": [
      {
@@ -3160,7 +3299,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/subject/alt_names": {
    "get": {
-    "description": "Retrieves the alternative names array from a [stored certificate's subject](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the alternative names array from a [stored certificate's subject](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertSubjAltArray",
     "parameters": [
      {
@@ -3202,7 +3341,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/subject/alt_names/{arrayIndex2}": {
    "get": {
-    "description": "Retrieves an alternative name from a [stored certificate's subject](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves an alternative name from a [stored certificate's subject](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertSubjAlt",
     "parameters": [
      {
@@ -3244,7 +3383,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/subject/common_name": {
    "get": {
-    "description": "Retrieves the common name from a [stored certificate's subject](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the common name from a [stored certificate's subject](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertSubjCN",
     "parameters": [
      {
@@ -3283,7 +3422,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/subject/country": {
    "get": {
-    "description": "Retrieves the country code from a [stored certificate's subject](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the country code from a [stored certificate's subject](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertSubjCountry",
     "parameters": [
      {
@@ -3322,7 +3461,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/subject/organization": {
    "get": {
-    "description": "Retrieves the organization name from a [stored certificate's subject](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the organization name from a [stored certificate's subject](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertSubjOrg",
     "parameters": [
      {
@@ -3361,7 +3500,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/subject/state_or_province": {
    "get": {
-    "description": "Retrieves the state or province code from a [stored certificate's subject](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the state or province code from a [stored certificate's subject](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertSubjState",
     "parameters": [
      {
@@ -3400,7 +3539,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/validity": {
    "get": {
-    "description": "Retrieves the validity object from a [stored certificate](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the validity object from a [stored certificate](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertValid",
     "parameters": [
      {
@@ -3439,7 +3578,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/validity/since": {
    "get": {
-    "description": "Retrieves the starting time of a [stored certificate's validity](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the starting time of a [stored certificate's validity](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertValidSince",
     "parameters": [
      {
@@ -3478,7 +3617,7 @@
   },
   "/certificates/{bundleName}/chain/{arrayIndex}/validity/until": {
    "get": {
-    "description": "Retrieves the ending time of a [stored certificate's validity](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the ending time of a [stored certificate's validity](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleChainCertValidUntil",
     "parameters": [
      {
@@ -3515,9 +3654,45 @@
    },
    "summary": "Endpoint for the certificate validity's ending time"
   },
+  "/certificates/{bundleName}/fingerprint": {
+   "get": {
+    "description": "Retrieves the SHA-256 fingerprint of the first certificate in a [stored certificate bundle] (https://docs.freeunit.org/certificates/), in the form `openssl x509 -fingerprint -sha256` prints it.",
+    "operationId": "getCertBundleFingerprint",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/bundleName"
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "examples": {
+         "Fingerprint": {
+          "value": "5F:0A:3E:8B:1C:27:9D:44:B6:E1:72:C8:0D:35:9A:F4:6B:E8:21:7C:D3:90:4E:AB:15:66:F2:8D:3C:71:B9:02"
+         }
+        },
+        "schema": {
+         "type": "string"
+        }
+       }
+      },
+      "description": "OK; the certificate bundle exists in the configuration."
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     }
+    },
+    "summary": "Retrieve the fingerprint of the server certificate",
+    "tags": [
+     "certificates"
+    ]
+   },
+   "summary": "Endpoint for the certificate bundle fingerprint"
+  },
   "/certificates/{bundleName}/key": {
    "get": {
-    "description": "Retrieves the bundle key type from a [stored certificate bundle](https://unit.nginx.org/certificates/).",
+    "description": "Retrieves the bundle key type from a [stored certificate bundle](https://docs.freeunit.org/certificates/).",
     "operationId": "getCertBundleKey",
     "parameters": [
      {
@@ -3569,7 +3744,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `config` object that represents Unit's [configuration](https://unit.nginx.org/configuration).",
+    "description": "Retrieves the `config` object that represents Unit's [configuration](https://docs.freeunit.org/configuration).",
     "operationId": "getConfig",
     "responses": {
      "200": {
@@ -3654,7 +3829,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `access_log` entity that represents Unit's [access log](https://unit.nginx.org/configuration/#access-log).",
+    "description": "Retrieves the `access_log` entity that represents Unit's [access log](https://docs.freeunit.org/configuration/#access-log).",
     "operationId": "getAccessLog",
     "responses": {
      "200": {
@@ -3747,7 +3922,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `format` option that represents Unit's [access log format](https://unit.nginx.org/configuration/#access-log) in the `access_log` object.",
+    "description": "Retrieves the `format` option that represents Unit's [access log format](https://docs.freeunit.org/configuration/#access-log) in the `access_log` object.",
     "operationId": "getAccessLogFormat",
     "responses": {
      "200": {
@@ -3815,6 +3990,93 @@
    },
    "summary": "Endpoint for the `format` access log option"
   },
+  "/config/access_log/if": {
+   "delete": {
+    "description": "Deletes the `if` option from the `access_log` object; every request is logged again.",
+    "operationId": "deleteAccessLogIf",
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/responseOkDeleted"
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     }
+    },
+    "summary": "Delete the access log if option",
+    "tags": [
+     "access log",
+     "config"
+    ]
+   },
+   "get": {
+    "description": "Retrieves the `if` option that represents the condition a request must meet to be [logged](https://docs.freeunit.org/configuration/#access-log) in the `access_log` object.",
+    "operationId": "getAccessLogIf",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "examples": {
+         "if": {
+          "value": "`${vars.status != 200}`"
+         }
+        },
+        "schema": {
+         "type": "string"
+        }
+       }
+      },
+      "description": "OK; the `if` option exists in the configuration."
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     }
+    },
+    "summary": "Retrieve the access log if option",
+    "tags": [
+     "access log",
+     "config"
+    ]
+   },
+   "put": {
+    "description": "Creates or overwrites the `if` option in the `access_log` object. A request is logged when the condition renders to anything other than an empty string, `0`, `false`, `null`, or `undefined`; a leading `!` negates the result. A condition that cannot be rendered, such as a JS expression that throws, is not true: the request is not logged. A JS expression that throws is reported in the error log.",
+    "operationId": "updateAccessLogIf",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "examples": {
+        "if": {
+         "value": "`${vars.status != 200}`"
+        }
+       },
+       "schema": {
+        "type": "string"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/responseOkUpdated"
+     },
+     "400": {
+      "$ref": "#/components/responses/responseBadRequest"
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     },
+     "500": {
+      "$ref": "#/components/responses/responseInternalError"
+     }
+    },
+    "summary": "Create or overwrite the access log if option",
+    "tags": [
+     "access log",
+     "config"
+    ]
+   },
+   "summary": "Endpoint for the `if` access log option"
+  },
   "/config/access_log/path": {
    "delete": {
     "description": "Deletes the `path` option from the `access_log` object.",
@@ -3834,7 +4096,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `path` option that represents Unit's [access log path](https://unit.nginx.org/configuration/#access-log) in the `access_log` object.",
+    "description": "Retrieves the `path` option that represents Unit's [access log path](https://docs.freeunit.org/configuration/#access-log) in the `access_log` object.",
     "operationId": "getAccessLogPath",
     "responses": {
      "200": {
@@ -3921,7 +4183,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `applications` object that represents Unit's [applications](https://unit.nginx.org/configuration/#applications).",
+    "description": "Retrieves the `applications` object that represents Unit's [applications](https://docs.freeunit.org/configuration/#applications).",
     "operationId": "getApplications",
     "responses": {
      "200": {
@@ -4008,7 +4270,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `{appName}` object that represents an [application](https://unit.nginx.org/configuration/#applications) in Unit's control API.",
+    "description": "Retrieves the `{appName}` object that represents an [application](https://docs.freeunit.org/configuration/#applications) in Unit's control API.",
     "operationId": "getApplication",
     "responses": {
      "200": {
@@ -4100,7 +4362,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `listeners` object whose options represent individual [listeners](https://unit.nginx.org/configuration/#listeners); each is a unique combination of a host IP address (or a `*` wildcard to match any host IP addresses) and a port.",
+    "description": "Retrieves the `listeners` object whose options represent individual [listeners](https://docs.freeunit.org/configuration/#listeners); each is a unique combination of a host IP address (or a `*` wildcard to match any host IP addresses) and a port.",
     "operationId": "getListeners",
     "responses": {
      "200": {
@@ -4195,7 +4457,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `{listenerName}` object that configures a [listener](https://unit.nginx.org/configuration/#listeners).",
+    "description": "Retrieves the `{listenerName}` object that configures a [listener](https://docs.freeunit.org/configuration/#listeners).",
     "operationId": "getListener",
     "parameters": [
      {
@@ -4281,7 +4543,7 @@
   },
   "/config/listeners/{listenerName}/backlog": {
    "get": {
-    "description": "Retrieves the `backlog` option that configures the listen(2) backlog parameter where the `{listenerName}` listener object [passes its requests](https://unit.nginx.org/configuration/#listeners).",
+    "description": "Retrieves the `backlog` option that configures the listen(2) backlog parameter where the `{listenerName}` listener object [passes its requests](https://docs.freeunit.org/configuration/#listeners).",
     "operationId": "getListenerBacklog",
     "parameters": [
      {
@@ -4384,7 +4646,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `forwarded` object that configures [originating IP identification] (https://unit.nginx.org/configuration/#ip-protocol-forwarding) for the `{listenerName}` listener.",
+    "description": "Retrieves the `forwarded` object that configures [originating IP identification] (https://docs.freeunit.org/configuration/#ip-protocol-forwarding) for the `{listenerName}` listener.",
     "operationId": "getListenerForwarded",
     "parameters": [
      {
@@ -4466,7 +4728,7 @@
   },
   "/config/listeners/{listenerName}/forwarded/client_ip": {
    "get": {
-    "description": "Retrieves the `client_ip` option that configures the headers expected by the `{listenerName}` listener for [originating IP identification] (https://unit.nginx.org/configuration/#originating-ip-identification).",
+    "description": "Retrieves the `client_ip` option that configures the headers expected by the `{listenerName}` listener for [originating IP identification] (https://docs.freeunit.org/configuration/#originating-ip-identification).",
     "operationId": "getListenerForwardedClientIp",
     "parameters": [
      {
@@ -4548,7 +4810,7 @@
   },
   "/config/listeners/{listenerName}/forwarded/protocol": {
    "get": {
-    "description": "Retrieves the `protocol` option that configures the protocol expected by the `{listenerName}` listener for [originating IP identification] (https://unit.nginx.org/configuration/#originating-ip-identification).",
+    "description": "Retrieves the `protocol` option that configures the protocol expected by the `{listenerName}` listener for [originating IP identification] (https://docs.freeunit.org/configuration/#originating-ip-identification).",
     "operationId": "getListenerForwardedProtocol",
     "parameters": [
      {
@@ -4663,7 +4925,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `recursive` option that controls how the `{listenerName}` listener uses [originating IP identification] (https://unit.nginx.org/configuration/#originating-ip-identification).",
+    "description": "Retrieves the `recursive` option that controls how the `{listenerName}` listener uses [originating IP identification] (https://docs.freeunit.org/configuration/#originating-ip-identification).",
     "operationId": "getListenerForwardedRecursive",
     "parameters": [
      {
@@ -4778,7 +5040,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `source` option that defines address patterns for trusted addresses, used by the `{listenerName}` listener for [originating IP identification] (https://unit.nginx.org/configuration/#originating-ip-identification).",
+    "description": "Retrieves the `source` option that defines address patterns for trusted addresses, used by the `{listenerName}` listener for [originating IP identification] (https://docs.freeunit.org/configuration/#originating-ip-identification).",
     "operationId": "listListenerForwardedSources",
     "parameters": [
      {
@@ -4816,7 +5078,7 @@
     ]
    },
    "post": {
-    "description": "Adds a new source bundle name to the end of the  `source` string array defines address patterns for trusted addresses, used by the `{listenerName}` listener for [originating IP identification] (https://unit.nginx.org/configuration/#originating-ip-identification).",
+    "description": "Adds a new source bundle name to the end of the  `source` string array defines address patterns for trusted addresses, used by the `{listenerName}` listener for [originating IP identification] (https://docs.freeunit.org/configuration/#originating-ip-identification).",
     "operationId": "insertListenerForwardedSource",
     "parameters": [
      {
@@ -5024,7 +5286,7 @@
   },
   "/config/listeners/{listenerName}/pass": {
    "get": {
-    "description": "Retrieves the `pass` option that configures the destination where the `{listenerName}` listener object [passes its requests](https://unit.nginx.org/configuration/#listeners).",
+    "description": "Retrieves the `pass` option that configures the destination where the `{listenerName}` listener object [passes its requests](https://docs.freeunit.org/configuration/#listeners).",
     "operationId": "getListenerPass",
     "parameters": [
      {
@@ -5139,7 +5401,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `tls` object that configures [TLS settings] (https://unit.nginx.org/configuration/#ssl-tls-configuration) for the `{listenerName}` listener.",
+    "description": "Retrieves the `tls` object that configures [TLS settings] (https://docs.freeunit.org/configuration/#ssl-tls-configuration) for the `{listenerName}` listener.",
     "operationId": "getListenerTls",
     "parameters": [
      {
@@ -5244,7 +5506,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `certificate` option that lists [certificate bundles](https://unit.nginx.org/configuration/#certificate-management) used with the `{listenerName}` listener.",
+    "description": "Retrieves the `certificate` option that lists [certificate bundles](https://docs.freeunit.org/configuration/#certificate-management) used with the `{listenerName}` listener.",
     "operationId": "listListenerTlsCertificates",
     "parameters": [
      {
@@ -5513,7 +5775,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `conf_commands` object that sets [TLS configuration commands] (https://unit.nginx.org/configuration/#ssl-tls-configuration) for the `{listenerName}` listener.",
+    "description": "Retrieves the `conf_commands` object that sets [TLS configuration commands] (https://docs.freeunit.org/configuration/#ssl-tls-configuration) for the `{listenerName}` listener.",
     "operationId": "listListenerTlsConfCommands",
     "parameters": [
      {
@@ -5618,7 +5880,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `session` object that configures [TLS session settings] (https://unit.nginx.org/configuration/#ssl-tls-configuration) for the `{listenerName}` listener.",
+    "description": "Retrieves the `session` object that configures [TLS session settings] (https://docs.freeunit.org/configuration/#ssl-tls-configuration) for the `{listenerName}` listener.",
     "operationId": "getListenerTlsSession",
     "parameters": [
      {
@@ -5723,7 +5985,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `tickets` option that lists [TLS session ticket keys] (https://unit.nginx.org/configuration/#ssl-tls-configuration) used with the `{listenerName}` listener.",
+    "description": "Retrieves the `tickets` option that lists [TLS session ticket keys] (https://docs.freeunit.org/configuration/#ssl-tls-configuration) used with the `{listenerName}` listener.",
     "operationId": "listListenerTlsSessionTickets",
     "parameters": [
      {
@@ -5764,7 +6026,7 @@
     ]
    },
    "post": {
-    "description": "Adds a new session ticket key to the end of the `tickets` string array that lists [session ticket keys] (https://unit.nginx.org/configuration/#ssl-tls-configuration) configured earlier.",
+    "description": "Adds a new session ticket key to the end of the `tickets` string array that lists [session ticket keys] (https://docs.freeunit.org/configuration/#ssl-tls-configuration) configured earlier.",
     "operationId": "insertListenerTlsSessionTicket",
     "parameters": [
      {
@@ -5808,7 +6070,7 @@
     ]
    },
    "put": {
-    "description": "Creates or overwrites the entire `tickets` option with a boolean, string, or string array that configures [session ticket keys] (https://unit.nginx.org/configuration/#ssl-tls-configuration) used with the `{listenerName}` listener.",
+    "description": "Creates or overwrites the entire `tickets` option with a boolean, string, or string array that configures [session ticket keys] (https://docs.freeunit.org/configuration/#ssl-tls-configuration) used with the `{listenerName}` listener.",
     "operationId": "updateListenerTlsSessionTickets",
     "parameters": [
      {
@@ -5992,7 +6254,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `routes` entity that represents Unit's [routes](https://unit.nginx.org/configuration/#routes).",
+    "description": "Retrieves the `routes` entity that represents Unit's [routes](https://docs.freeunit.org/configuration/#routes).",
     "operationId": "getRoutes",
     "responses": {
      "200": {
@@ -6079,7 +6341,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `settings` object that represents Unit's [global settings](https://unit.nginx.org/configuration/#settings).",
+    "description": "Retrieves the `settings` object that represents Unit's [global settings](https://docs.freeunit.org/configuration/#settings).",
     "operationId": "getSettings",
     "responses": {
      "200": {
@@ -6166,7 +6428,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `http` object that represents Unit's [HTTP settings](https://unit.nginx.org/configuration/#settings).",
+    "description": "Retrieves the `http` object that represents Unit's [HTTP settings](https://docs.freeunit.org/configuration/#settings).",
     "operationId": "getSettingsHttp",
     "responses": {
      "200": {
@@ -6234,6 +6496,93 @@
    },
    "summary": "Endpoint for the `http` object in `settings`"
   },
+  "/config/settings/http/body_min_rate": {
+   "delete": {
+    "description": "Deletes the `body_min_rate` option from the configuration.",
+    "operationId": "deleteSettingsHttpBodyMinRate",
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/responseOkDeleted"
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     }
+    },
+    "summary": "Delete the body_min_rate option",
+    "tags": [
+     "settings",
+     "config"
+    ]
+   },
+   "get": {
+    "description": "Retrieves the `body_min_rate` option that represents the minimum rate of the client request body, in bytes per second. The value 0 disables the check.",
+    "operationId": "getSettingsHttpBodyMinRate",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "examples": {
+         "BodyMinRate": {
+          "value": 256
+         }
+        },
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "description": "OK; the `body_min_rate` option exists in the configuration."
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     }
+    },
+    "summary": "Retrieve the body_min_rate option from http settings",
+    "tags": [
+     "settings",
+     "config"
+    ]
+   },
+   "put": {
+    "description": "Creates or overwrites the `body_min_rate` option in the configuration.",
+    "operationId": "updateSettingsHttpBodyMinRate",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "examples": {
+        "BodyMinRate": {
+         "value": 256
+        }
+       },
+       "schema": {
+        "type": "integer"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/responseOkUpdated"
+     },
+     "400": {
+      "$ref": "#/components/responses/responseBadRequest"
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     },
+     "500": {
+      "$ref": "#/components/responses/responseInternalError"
+     }
+    },
+    "summary": "Create or overwrite the body_min_rate option",
+    "tags": [
+     "settings",
+     "config"
+    ]
+   },
+   "summary": "Endpoint for the `body_min_rate` option in `http`"
+  },
   "/config/settings/http/body_read_timeout": {
    "delete": {
     "description": "Deletes the `body_read_timeout` option from the configuration.",
@@ -6253,7 +6602,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `body_read_timeout` option that represents Unit's [request body read timeout] (https://unit.nginx.org/configuration/#settings).",
+    "description": "Retrieves the `body_read_timeout` option that represents Unit's [request body read timeout] (https://docs.freeunit.org/configuration/#settings).",
     "operationId": "getSettingsHttpBodyReadTimeout",
     "responses": {
      "200": {
@@ -6340,7 +6689,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `compression` object that represents Unit's [HTTP compression settings] (https://unit.nginx.org/configuration/#settings).",
+    "description": "Retrieves the `compression` object that represents Unit's [HTTP compression settings] (https://docs.freeunit.org/configuration/#settings).",
     "operationId": "getSettingsHttpCompression",
     "responses": {
      "200": {
@@ -6841,7 +7190,7 @@
   },
   "/config/settings/http/compression/compressors/{arrayIndex}/min_length": {
    "delete": {
-    "description": "Deletes the compressor `min_length` integer that represents the minimum length of data to compress.",
+    "description": "Deletes the compressor `min_length` integer that represents the minimum length of data to compress.  It applies only to a response of known length.",
     "operationId": "deleteSettingsHttpCompressionCompressorsCompressorMinLength",
     "parameters": [
      {
@@ -6863,7 +7212,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the compressor `min_length` object that represents the minimum length of data to compress.",
+    "description": "Retrieves the compressor `min_length` object that represents the minimum length of data to compress.  It applies only to a response of known length.",
     "operationId": "getSettingsHttpCompressionCompressorsCompressorMinLength",
     "parameters": [
      {
@@ -6897,7 +7246,7 @@
     ]
    },
    "put": {
-    "description": "Overwrites the compressor `min_length` integer that represents the minimum length of data to compress.",
+    "description": "Overwrites the compressor `min_length` integer that represents the minimum length of data to compress.  It applies only to a response of known length.",
     "operationId": "updateSettingsHttpCompressionCompressorsCompressorMinLength",
     "parameters": [
      {
@@ -7188,7 +7537,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `discard_unsafe_fields` option that represents Unit's [header processing behavior] (https://unit.nginx.org/configuration/#settings).",
+    "description": "Retrieves the `discard_unsafe_fields` option that represents Unit's [header processing behavior] (https://docs.freeunit.org/configuration/#settings).",
     "operationId": "getSettingsDiscardUnsafeFields",
     "responses": {
      "200": {
@@ -7275,7 +7624,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `header_read_timeout` option that represents Unit's [request headers read timeout] (https://unit.nginx.org/configuration/#settings).",
+    "description": "Retrieves the `header_read_timeout` option that represents Unit's [request headers read timeout] (https://docs.freeunit.org/configuration/#settings).",
     "operationId": "getSettingsHttpHeaderReadTimeout",
     "responses": {
      "200": {
@@ -7362,7 +7711,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `idle_timeout` option that represents Unit's [keep-alive idling timeout] (https://unit.nginx.org/configuration/#settings).",
+    "description": "Retrieves the `idle_timeout` option that represents Unit's [keep-alive idling timeout] (https://docs.freeunit.org/configuration/#settings).",
     "operationId": "getSettingsHttpIdleTimeout",
     "responses": {
      "200": {
@@ -7449,7 +7798,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `log_route` option that controls Unit's [router logging] (https://unit.nginx.org/troubleshooting/#router-log).",
+    "description": "Retrieves the `log_route` option that controls Unit's [router logging] (https://docs.freeunit.org/troubleshooting/#router-log).",
     "operationId": "getSettingsLogRoute",
     "responses": {
      "200": {
@@ -7536,7 +7885,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `max_body_size` option that represents Unit's [request body size limit] (https://unit.nginx.org/configuration/#settings).",
+    "description": "Retrieves the `max_body_size` option that represents Unit's [request body size limit] (https://docs.freeunit.org/configuration/#settings).",
     "operationId": "getSettingsHttpMaxBodySize",
     "responses": {
      "200": {
@@ -7604,6 +7953,93 @@
    },
    "summary": "Endpoint for the `max_body_size` option in `http`"
   },
+  "/config/settings/http/send_min_rate": {
+   "delete": {
+    "description": "Deletes the `send_min_rate` option from the configuration.",
+    "operationId": "deleteSettingsHttpSendMinRate",
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/responseOkDeleted"
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     }
+    },
+    "summary": "Delete the send_min_rate option",
+    "tags": [
+     "settings",
+     "config"
+    ]
+   },
+   "get": {
+    "description": "Retrieves the `send_min_rate` option that represents the minimum rate at which the client reads the response, in bytes per second.  The value 0 disables the check.",
+    "operationId": "getSettingsHttpSendMinRate",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "examples": {
+         "SendMinRate": {
+          "value": 16384
+         }
+        },
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "description": "OK; the `send_min_rate` option exists in the configuration."
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     }
+    },
+    "summary": "Retrieve the send_min_rate option from http settings",
+    "tags": [
+     "settings",
+     "config"
+    ]
+   },
+   "put": {
+    "description": "Creates or overwrites the `send_min_rate` option in the configuration.",
+    "operationId": "updateSettingsHttpSendMinRate",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "examples": {
+        "SendMinRate": {
+         "value": 16384
+        }
+       },
+       "schema": {
+        "type": "integer"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/responseOkUpdated"
+     },
+     "400": {
+      "$ref": "#/components/responses/responseBadRequest"
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     },
+     "500": {
+      "$ref": "#/components/responses/responseInternalError"
+     }
+    },
+    "summary": "Create or overwrite the send_min_rate option",
+    "tags": [
+     "settings",
+     "config"
+    ]
+   },
+   "summary": "Endpoint for the `send_min_rate` option in `http`"
+  },
   "/config/settings/http/send_timeout": {
    "delete": {
     "description": "Deletes the `send_timeout` option from the configuration.",
@@ -7623,7 +8059,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `send_timeout` option that represents Unit's [response send timeout] (https://unit.nginx.org/configuration/#settings).",
+    "description": "Retrieves the `send_timeout` option that represents Unit's [response send timeout] (https://docs.freeunit.org/configuration/#settings).",
     "operationId": "getSettingsHttpSendTimeout",
     "responses": {
      "200": {
@@ -7710,7 +8146,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `server_version` option that controls Unit's [Server header field versioning] (https://unit.nginx.org/configuration/#settings).",
+    "description": "Retrieves the `server_version` option that controls Unit's [Server header field versioning] (https://docs.freeunit.org/configuration/#settings).",
     "operationId": "getSettingsServerVersion",
     "responses": {
      "200": {
@@ -7797,7 +8233,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `static` object that represents Unit's [static content settings] (https://unit.nginx.org/configuration/#settings).",
+    "description": "Retrieves the `static` object that represents Unit's [static content settings] (https://docs.freeunit.org/configuration/#settings).",
     "operationId": "getSettingsHttpStatic",
     "responses": {
      "200": {
@@ -7884,7 +8320,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `mime_types` object that represents Unit's [MIME type settings](https://unit.nginx.org/configuration/#settings).",
+    "description": "Retrieves the `mime_types` object that represents Unit's [MIME type settings](https://docs.freeunit.org/configuration/#settings).",
     "operationId": "getSettingsHttpStaticMimeTypes",
     "responses": {
      "200": {
@@ -7971,7 +8407,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the MIME type option that represents a [MIME type](https://unit.nginx.org/configuration/#settings) supported by Unit.",
+    "description": "Retrieves the MIME type option that represents a [MIME type](https://docs.freeunit.org/configuration/#settings) supported by Unit.",
     "operationId": "getSettingsHttpStaticMimeType",
     "responses": {
      "200": {
@@ -8063,7 +8499,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `listen_threads` option that represents Unit's [listen threads] (https://unit.nginx.org/configuration/#settings).",
+    "description": "Retrieves the `listen_threads` option that represents Unit's [listen threads] (https://docs.freeunit.org/configuration/#settings).",
     "operationId": "getSettingsListenThreads",
     "responses": {
      "200": {
@@ -8150,7 +8586,7 @@
     ]
    },
    "get": {
-    "description": "Retrieves the `telemetry` object that represents Unit's [Telemetry settings](https://unit.nginx.org/configuration/#settings).",
+    "description": "Retrieves the `telemetry` object that represents Unit's [Telemetry settings](https://docs.freeunit.org/configuration/#settings).",
     "operationId": "getSettingsTelemetry",
     "responses": {
      "200": {
@@ -8174,7 +8610,7 @@
     ]
    },
    "put": {
-    "description": "Creates or updates the `telemetry` object that represents Unit's [Telemetry settings](https://unit.nginx.org/configuration/#settings).",
+    "description": "Creates or updates the `telemetry` object that represents Unit's [Telemetry settings](https://docs.freeunit.org/configuration/#settings).",
     "operationId": "putSettingsTelemetry",
     "requestBody": {
      "content": {
@@ -8210,7 +8646,7 @@
   },
   "/control/applications/{appName}/restart": {
    "get": {
-    "description": "Tells Unit to [restart] (https://unit.nginx.org/configuration/#process-management) the application identified by `{appName}`.",
+    "description": "Tells Unit to [restart] (https://docs.freeunit.org/configuration/#process-management) the application identified by `{appName}`.",
     "operationId": "getAppRestart",
     "parameters": [
      {
@@ -8245,7 +8681,7 @@
   },
   "/status": {
    "get": {
-    "description": "Retrieves the entire `/status` section that represents Unit's [usage statistics and list of loaded modules](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the entire `/status` section that represents Unit's [usage statistics and list of loaded modules](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatus",
     "responses": {
      "200": {
@@ -8271,9 +8707,103 @@
    },
    "summary": "Endpoint for the `status` object"
   },
+  "/status/access_log": {
+   "get": {
+    "description": "Retrieves the `access_log` status object that represents the access log's write health.",
+    "operationId": "getStatusAccessLog",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "examples": {
+         "example1": {
+          "$ref": "#/components/examples/statusAccessLog"
+         }
+        },
+        "schema": {
+         "$ref": "#/components/schemas/statusAccessLog"
+        }
+       }
+      },
+      "description": "OK; the `access_log` object exists in the configuration."
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     }
+    },
+    "summary": "Retrieve the access log status object",
+    "tags": [
+     "status"
+    ]
+   },
+   "summary": "Endpoint for the `access_log` status object"
+  },
+  "/status/access_log/lost": {
+   "get": {
+    "description": "Retrieves the number of access log records dropped because the record could not be built or the write did not complete.",
+    "operationId": "getStatusAccessLogLost",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "examples": {
+         "example1": {
+          "$ref": "#/components/examples/statusAccessLogLost"
+         }
+        },
+        "schema": {
+         "format": "int64",
+         "type": "integer"
+        }
+       }
+      },
+      "description": "OK; the `lost` number exists in the configuration."
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     }
+    },
+    "summary": "Retrieve the lost access log records number",
+    "tags": [
+     "status"
+    ]
+   },
+   "summary": "Endpoint for the lost access log records number"
+  },
+  "/status/access_log/path": {
+   "get": {
+    "description": "Retrieves the path of the configured access log.",
+    "operationId": "getStatusAccessLogPath",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "examples": {
+         "example1": {
+          "$ref": "#/components/examples/statusAccessLogPath"
+         }
+        },
+        "schema": {
+         "type": "string"
+        }
+       }
+      },
+      "description": "OK; the `path` string exists in the configuration."
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     }
+    },
+    "summary": "Retrieve the access log path",
+    "tags": [
+     "status"
+    ]
+   },
+   "summary": "Endpoint for the access log path"
+  },
   "/status/applications": {
    "get": {
-    "description": "Retrieves the `applications` status object that represents Unit's per-app [process and request statistics](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `applications` status object that represents Unit's per-app [process and request statistics](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusApplications",
     "responses": {
      "200": {
@@ -8301,7 +8831,7 @@
   },
   "/status/applications/{appName}": {
    "get": {
-    "description": "Retrieves the app status object that represents Unit's per-app [process and request statistics](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the app status object that represents Unit's per-app [process and request statistics](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusApplicationsApp",
     "parameters": [
      {
@@ -8337,7 +8867,7 @@
   },
   "/status/applications/{appName}/processes": {
    "get": {
-    "description": "Retrieves the `processes` app status object that represents Unit's per-app [process statistics](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `processes` app status object that represents Unit's per-app [process statistics](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusApplicationsAppProcesses",
     "parameters": [
      {
@@ -8371,9 +8901,46 @@
    },
    "summary": "Endpoint for the `processes` app status object"
   },
+  "/status/applications/{appName}/processes/detached": {
+   "get": {
+    "description": "Retrieves the `detached` processes number that represents Unit's per-app [process statistics](https://docs.freeunit.org/statusapi/).",
+    "operationId": "getStatusApplicationsAppProcessesDetached",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/appName"
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "examples": {
+         "Detached": {
+          "value": 0
+         }
+        },
+        "schema": {
+         "format": "int64",
+         "type": "integer"
+        }
+       }
+      },
+      "description": "OK; the `detached` number exists in the configuration."
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     }
+    },
+    "summary": "Retrieve the detached processes app status number",
+    "tags": [
+     "status"
+    ]
+   },
+   "summary": "Endpoint for the `detached` processes number"
+  },
   "/status/applications/{appName}/processes/idle": {
    "get": {
-    "description": "Retrieves the `idle` processes number that represents Unit's per-app [process statistics](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `idle` processes number that represents Unit's per-app [process statistics](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusApplicationsAppProcessesIdle",
     "parameters": [
      {
@@ -8409,7 +8976,7 @@
   },
   "/status/applications/{appName}/processes/running": {
    "get": {
-    "description": "Retrieves the `running` processes number that represents Unit's per-app [process statistics](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `running` processes number that represents Unit's per-app [process statistics](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusApplicationsAppProcessesRunning",
     "parameters": [
      {
@@ -8445,7 +9012,7 @@
   },
   "/status/applications/{appName}/processes/starting": {
    "get": {
-    "description": "Retrieves the `starting` processes number that represents Unit's per-app [process statistics](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `starting` processes number that represents Unit's per-app [process statistics](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusApplicationsAppProcessesStarting",
     "parameters": [
      {
@@ -8479,9 +9046,46 @@
    },
    "summary": "Endpoint for the `starting` processes number"
   },
+  "/status/applications/{appName}/processes/unaccounted": {
+   "get": {
+    "description": "Retrieves the `unaccounted` processes number that represents Unit's per-app [process statistics](https://docs.freeunit.org/statusapi/).",
+    "operationId": "getStatusApplicationsAppProcessesUnaccounted",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/appName"
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "examples": {
+         "Unaccounted": {
+          "value": 0
+         }
+        },
+        "schema": {
+         "format": "int64",
+         "type": "integer"
+        }
+       }
+      },
+      "description": "OK; the `unaccounted` number exists in the configuration."
+     },
+     "404": {
+      "$ref": "#/components/responses/responseNotFound"
+     }
+    },
+    "summary": "Retrieve the unaccounted processes app status number",
+    "tags": [
+     "status"
+    ]
+   },
+   "summary": "Endpoint for the `unaccounted` processes number"
+  },
   "/status/applications/{appName}/requests": {
    "get": {
-    "description": "Retrieves the `requests` app status object that represents Unit's per-app [request statistics](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `requests` app status object that represents Unit's per-app [request statistics](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusApplicationsAppRequests",
     "parameters": [
      {
@@ -8514,7 +9118,7 @@
   },
   "/status/applications/{appName}/requests/active": {
    "get": {
-    "description": "Retrieves the `active` requests number that represents Unit's per-app [request statistics](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `active` requests number that represents Unit's per-app [request statistics](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusApplicationsAppRequestsActive",
     "parameters": [
      {
@@ -8550,7 +9154,7 @@
   },
   "/status/connections": {
    "get": {
-    "description": "Retrieves the `connections` status object that represents Unit's [connection statistics](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `connections` status object that represents Unit's [connection statistics](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusConnections",
     "responses": {
      "200": {
@@ -8578,7 +9182,7 @@
   },
   "/status/connections/accepted": {
    "get": {
-    "description": "Retrieves the `accepted` connections number that represents Unit's [connection statistics](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `accepted` connections number that represents Unit's [connection statistics](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusConnectionsAccepted",
     "responses": {
      "200": {
@@ -8607,7 +9211,7 @@
   },
   "/status/connections/active": {
    "get": {
-    "description": "Retrieves the `active` connections number that represents Unit's [connection statistics](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `active` connections number that represents Unit's [connection statistics](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusConnectionsActive",
     "responses": {
      "200": {
@@ -8636,7 +9240,7 @@
   },
   "/status/connections/closed": {
    "get": {
-    "description": "Retrieves the `closed` connections number that represents Unit's [connection statistics](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `closed` connections number that represents Unit's [connection statistics](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusConnectionsClosed",
     "responses": {
      "200": {
@@ -8665,7 +9269,7 @@
   },
   "/status/connections/idle": {
    "get": {
-    "description": "Retrieves the `idle` connections number that represents Unit's [connection statistics](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `idle` connections number that represents Unit's [connection statistics](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusConnectionsIdle",
     "responses": {
      "200": {
@@ -8694,7 +9298,7 @@
   },
   "/status/modules": {
    "get": {
-    "description": "Retrieves the `modules` status object that represents Unit's [loaded language modules](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `modules` status object that represents Unit's [loaded language modules](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusModules",
     "responses": {
      "200": {
@@ -8833,7 +9437,7 @@
   },
   "/status/requests": {
    "get": {
-    "description": "Retrieves the `requests` status object that represents Unit's instance [request statistics] (https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `requests` status object that represents Unit's instance [request statistics] (https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusRequests",
     "responses": {
      "200": {
@@ -8861,7 +9465,7 @@
   },
   "/status/requests/total": {
    "get": {
-    "description": "Retrieves the `total` requests number that represents Unit's instance [request statistics](https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `total` requests number that represents Unit's instance [request statistics](https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusRequestsTotal",
     "responses": {
      "200": {
@@ -8890,7 +9494,7 @@
   },
   "/status/telemetry": {
    "get": {
-    "description": "Retrieves the `telemetry` status object that represents Unit's [OpenTelemetry export statistics] (https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `telemetry` status object that represents Unit's [OpenTelemetry export statistics] (https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusTelemetry",
     "responses": {
      "200": {
@@ -8921,7 +9525,7 @@
   },
   "/status/telemetry/spans": {
    "get": {
-    "description": "Retrieves the `spans` object that represents Unit's [OpenTelemetry span export counters] (https://unit.nginx.org/statusapi/).",
+    "description": "Retrieves the `spans` object that represents Unit's [OpenTelemetry span export counters] (https://docs.freeunit.org/statusapi/).",
     "operationId": "getStatusTelemetrySpans",
     "responses": {
      "200": {
@@ -8952,7 +9556,7 @@
   },
   "/status/telemetry/spans/exported": {
    "get": {
-    "description": "Retrieves the `exported` spans number from Unit's [telemetry statistics](https://unit.nginx.org/statusapi/), the spans the collector accepted.",
+    "description": "Retrieves the `exported` spans number from Unit's [telemetry statistics](https://docs.freeunit.org/statusapi/), the spans the collector accepted.",
     "operationId": "getStatusTelemetrySpansExported",
     "responses": {
      "200": {
@@ -8984,7 +9588,7 @@
   },
   "/status/telemetry/spans/failed": {
    "get": {
-    "description": "Retrieves the `failed` spans number from Unit's [telemetry statistics](https://unit.nginx.org/statusapi/), the spans whose export failed.",
+    "description": "Retrieves the `failed` spans number from Unit's [telemetry statistics](https://docs.freeunit.org/statusapi/), the spans whose export failed.",
     "operationId": "getStatusTelemetrySpansFailed",
     "responses": {
      "200": {
@@ -9032,77 +9636,77 @@
   {
    "description": "Everything about the access log in the /config section",
    "externalDocs": {
-    "url": "https://unit.nginx.org/configuration/#access-log"
+    "url": "https://docs.freeunit.org/configuration/#access-log"
    },
    "name": "access log"
   },
   {
    "description": "Everything about applications",
    "externalDocs": {
-    "url": "https://unit.nginx.org/configuration/#applications"
+    "url": "https://docs.freeunit.org/configuration/#applications"
    },
    "name": "apps"
   },
   {
    "description": "Everything about the /certificates section in Unit's control API in Unit's control API",
    "externalDocs": {
-    "url": "https://unit.nginx.org/certificates/"
+    "url": "https://docs.freeunit.org/certificates/"
    },
    "name": "certificates"
   },
   {
    "description": "Everything about the /config section in Unit's control API",
    "externalDocs": {
-    "url": "https://unit.nginx.org/configuration/"
+    "url": "https://docs.freeunit.org/configuration/"
    },
    "name": "config"
   },
   {
    "description": "Everything about the /control section in Unit's control API",
    "externalDocs": {
-    "url": "https://unit.nginx.org/controlapi/"
+    "url": "https://docs.freeunit.org/controlapi/"
    },
    "name": "control"
   },
   {
    "description": "Everything about listeners in the /config section",
    "externalDocs": {
-    "url": "https://unit.nginx.org/configuration/#listeners"
+    "url": "https://docs.freeunit.org/configuration/#listeners"
    },
    "name": "listeners"
   },
   {
    "description": "Everything about routes in the /config section",
    "externalDocs": {
-    "url": "https://unit.nginx.org/configuration/#routes"
+    "url": "https://docs.freeunit.org/configuration/#routes"
    },
    "name": "routes"
   },
   {
    "description": "Everything about the global settings in the /config section",
    "externalDocs": {
-    "url": "https://unit.nginx.org/configuration/#settings"
+    "url": "https://docs.freeunit.org/configuration/#settings"
    },
    "name": "settings"
   },
   {
    "description": "Everything about the /status section in Unit's control API",
    "externalDocs": {
-    "url": "https://unit.nginx.org/statusapi/"
+    "url": "https://docs.freeunit.org/statusapi/"
    },
    "name": "status"
   },
   {
    "description": "Everything about SSL/TLS in Unit's control API",
    "externalDocs": {
-    "url": "https://unit.nginx.org/certificates/"
+    "url": "https://docs.freeunit.org/certificates/"
    },
    "name": "tls"
   },
   {
    "description": "Everything about X-Forwarded-* handling in Unit's control API",
    "externalDocs": {
-    "url": "https://unit.nginx.org/configuration/#ip-protocol-forwarding"
+    "url": "https://docs.freeunit.org/configuration/#ip-protocol-forwarding"
    },
    "name": "xff"
   }

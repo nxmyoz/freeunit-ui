@@ -1,0 +1,20 @@
+# /etc/conf.d/freeunit-ui
+
+# Where the service runs from (see docs/deployment.md, "Installing").
+#FREEUNIT_UI_VENV="/opt/freeunit-ui/venv"
+#FREEUNIT_UI_SOCKET="/run/freeunit-ui/ui.sock"
+#FREEUNIT_UI_WORKERS="2"
+#FREEUNIT_UI_LOG="/var/log/freeunit-ui.log"
+
+# The application. A UNIX control socket: on TCP, unitd checks nobody.
+FREEUNIT_UI_CONTROL="/run/freeunit.sock"
+
+FREEUNIT_UI_AUTH_HEADER="X-Forwarded-User"
+FREEUNIT_UI_REQUIRE_AUTH="true"
+FREEUNIT_UI_ALLOWED_USERS=""
+FREEUNIT_UI_PROXY_SECRET_FILE="/etc/freeunit-ui/proxy-secret"
+FREEUNIT_UI_SECRET_KEY_FILE="/etc/freeunit-ui/secret-key"
+FREEUNIT_UI_SNAPSHOT_DIR="/var/lib/freeunit-ui/snapshots"
+
+# Start read-only. See docs/deployment.md before turning this on.
+FREEUNIT_UI_ENABLE_WRITES="false"

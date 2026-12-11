@@ -17,6 +17,13 @@
   <a href="{{ url_for('writes.edit', subpath=subpath) if subpath else url_for('writes.edit') }}">Edit as JSON</a>
 </p>
 
+{% for a in alarm %}
+<section class="alarm" role="alert">
+  <h2>Check the server before changing anything</h2>
+  <p>{{ a.message }}</p>
+</section>
+{% endfor %}
+
 {% if absent %}
 <p class="detail" role="status">Nothing is configured at this path yet. Applying creates it.</p>
 {% endif %}
@@ -28,7 +35,7 @@
   <h2>{% if awaiting_confirmation %}This looks wrong{% else %}Checked{% endif %}</h2>
   <ul>
     {% for f in findings %}
-    <li class="{{ 'certain' if f.is_certain else 'uncertain' }}"><code>{{ f.pointer }}</code> — {{ f.message }}</li>
+    <li class="{{ 'certain' if f.is_certain else 'uncertain' }}">{% if f.pointer %}<code>{{ f.pointer }}</code> — {% endif %}{{ f.message }}</li>
     {% endfor %}
   </ul>
   <p class="hint">Checked against FreeUnit {{ spec_version }} as bundled here. Your server decides; you can apply anyway.</p>
@@ -53,10 +60,18 @@
     </dt>
     <dd>
       {% if f.kind == 'enum' %}
+        {#- A stored value can carry a version ("python 3.14") or be one this
+            copy of the specification does not list. Either is offered as it
+            is and selected, so an untouched submit sends it back unchanged. -#}
+        {% set stored_head = current | first_word %}
         <select id="f-{{ f.name }}" name="member__{{ f.name }}">
-          <option value="">— not set —</option>
+          <option value="" {% if current == '' %}selected{% endif %}>— not set —</option>
+          {% if current and stored_head not in f.choices %}
+          <option value="{{ current }}" selected>{{ current }} (not in the bundled specification)</option>
+          {% endif %}
           {% for choice in f.choices %}
-          <option value="{{ choice }}" {% if current.split(' ')[0] == choice %}selected{% endif %}>{{ choice }}</option>
+          {% set offered = current if current and stored_head == choice else choice %}
+          <option value="{{ offered }}" {% if current and stored_head == choice %}selected{% endif %}>{{ offered }}</option>
           {% endfor %}
         </select>
       {% elif f.kind == 'boolean' %}

@@ -240,3 +240,63 @@ def test_undescribed_paths_are_not_judged() -> None:
 @pytest.mark.parametrize("scaffold", catalogue.SCAFFOLDS, ids=lambda s: s.key)
 def test_no_scaffold_produces_findings(scaffold: Scaffold) -> None:
     assert validation.check([*scaffold.applies_to, "example"], scaffold.document) == []
+
+
+# --- FreeUnit 1.37.3 semantics the specification does not state (S10) -------
+
+
+def _kinds(segments: list[str], document: object) -> list[str]:
+    return [f.kind for f in validation.check(segments, document)]
+
+
+def test_a_literal_rewrite_must_start_with_a_slash() -> None:
+    findings = validation.check(["routes"], [{"action": {"rewrite": "index.html"}}])
+    assert [f.kind for f in findings] == ["will_fail"]
+    assert findings[0].pointer == "/0/action/rewrite"
+    assert findings[0].needs_confirmation
+
+
+def test_an_absolute_literal_rewrite_is_fine() -> None:
+    assert _kinds(["routes"], [{"action": {"rewrite": "/index.html", "share": "/srv"}}]) == []
+
+
+def test_a_rewrite_led_by_a_client_variable_is_risky() -> None:
+    for rewrite in ("$arg_next", "${header_x_path}/x", "$host/x"):
+        assert _kinds(["routes"], [{"action": {"rewrite": rewrite}}]) == ["risky"], rewrite
+
+
+def test_a_rewrite_with_a_path_variable_gets_a_note_only() -> None:
+    findings = validation.check(["routes"], [{"action": {"rewrite": "$uri.html"}}])
+    assert [f.kind for f in findings] == ["note"]
+    assert not findings[0].needs_confirmation
+    assert not findings[0].is_certain
+
+
+def test_an_njs_rewrite_gets_a_note() -> None:
+    assert _kinds(["routes"], [{"action": {"rewrite": "`/${uri}`"}}]) == ["note"]
+
+
+def test_a_variable_pass_gets_a_note() -> None:
+    listener = {"pass": "applications/$host"}
+    assert _kinds(["listeners", "*:80"], listener) == ["note"]
+
+
+def test_rewrites_inside_named_routes_and_fallbacks_are_found() -> None:
+    routes = {"main": [{"action": {"share": "/srv", "fallback": {"rewrite": "x"}}}]}
+    findings = validation.check(["routes"], routes)
+    assert [(f.kind, f.pointer) for f in findings] == [
+        ("will_fail", "/main/0/action/fallback/rewrite")
+    ]
+
+
+def test_editing_a_rewrite_member_directly_is_checked() -> None:
+    assert _kinds(["routes", "0", "action", "rewrite"], "relative") == ["will_fail"]
+    assert _kinds(["listeners", "*:80", "pass"], "routes/$host") == ["note"]
+
+
+def test_notes_sort_last() -> None:
+    routes = [
+        {"action": {"rewrite": "$uri"}},
+        {"action": {"rewrite": "relative"}},
+    ]
+    assert _kinds(["routes"], routes) == ["will_fail", "note"]

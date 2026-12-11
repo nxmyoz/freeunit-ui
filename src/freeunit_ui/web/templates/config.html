@@ -4,10 +4,14 @@
 {% block content %}
 <h1>Configuration</h1>
 {% if undo %}
-<section class="applied {{ 'warn-box' if outcome == 'differs' }}" role="status">
+<section class="applied {{ 'warn-box' if outcome in ('differs', 'not stored') }}" role="status">
   {% if outcome == 'differs' %}
   <p><strong>Applied, but what is stored differs from what you sent.</strong> FreeUnit may have
   normalised or dropped part of the document — compare it below before relying on it.</p>
+  {% elif outcome == 'not stored' %}
+  <p><strong>Applied, but not saved to disk.</strong> FreeUnit is running this configuration and
+  could not store it, so a restart of unitd brings back the previous one. Check the free space and
+  permissions of its state directory.</p>
   {% else %}
   <p><strong>Applied.</strong> The configuration as it was beforehand is saved.</p>
   {% endif %}
@@ -62,21 +66,25 @@
 <h2>Members</h2>
 <ul class="members">
   {% for child in children %}
-  <li><a href="{{ url_for('web.config', subpath=(segments + [child]) | join('/')) }}">{{ child }}</a></li>
+  <li><a href="{{ url_for('web.config', subpath=(segments + [child]) | config_path) }}">{{ child }}</a></li>
   {% endfor %}
 </ul>
 {% endif %}
 
 {% if writes_enabled %}
 <p class="actions">
-  <a class="button-secondary" href="{{ url_for('writes.form', subpath=(segments | join('/'))) if segments else url_for('writes.form') }}">Configure</a>
-  <a class="button-secondary" href="{{ url_for('writes.edit', subpath=(segments | join('/'))) if segments else url_for('writes.edit') }}">Edit as JSON</a>
+  <a class="button-secondary" href="{{ url_for('writes.form', subpath=(segments | config_path)) if segments else url_for('writes.form') }}">Configure</a>
+  <a class="button-secondary" href="{{ url_for('writes.edit', subpath=(segments | config_path)) if segments else url_for('writes.edit') }}">Edit as JSON</a>
 </p>
 {% endif %}
 
 <h2>Document</h2>
 {% if truncated %}
 <p class="detail bad-box" role="status">This document is too large to display in full and has been truncated. Browse into its members above, or read it with <code>unitctl</code>.</p>
+{% endif %}
+{% if hidden %}
+<p class="hint">Application environment values are shown as <code>&lt;hidden&gt;</code>: they usually hold
+credentials.{% if writes_enabled %} <em>Edit as JSON</em> shows them.{% endif %}</p>
 {% endif %}
 <pre class="doc"><code>{{ document }}</code></pre>
 {% endblock %}

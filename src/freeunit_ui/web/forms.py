@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from freeunit_ui.schema import Member, describe
+from freeunit_ui.schema import Member, describe, first_word
 
 #: Scalar JSON types this form can render as an input.
 _EDITABLE = {"string", "integer", "number", "boolean"}
@@ -196,6 +196,11 @@ def merge(model: FormModel, document: Any, submitted: dict[str, str]) -> dict[st
     A blank value removes an optional member; everything the form does not
     manage is carried across untouched.
 
+    An enum submitted as the bare name of what is stored keeps the stored value:
+    the specification's enum lists ``python``, but an application stored as
+    ``python 3.14`` must not silently become "whichever Python is newest" -
+    unitd picks the highest installed version for an unversioned type.
+
     Raises:
         CoercionError: A value does not fit its member's declared type.
     """
@@ -209,6 +214,15 @@ def merge(model: FormModel, document: Any, submitted: dict[str, str]) -> dict[st
             if not field.required:
                 merged.pop(field.name, None)
             continue
-        merged[field.name] = _coerce(field, raw)
+        value = _coerce(field, raw)
+        stored = merged.get(field.name)
+        if (
+            field.kind == "enum"
+            and isinstance(stored, str)
+            and value != stored
+            and first_word(stored) == value
+        ):
+            continue
+        merged[field.name] = value
 
     return merged

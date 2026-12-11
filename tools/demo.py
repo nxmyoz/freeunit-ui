@@ -23,8 +23,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from flask import request
-
 from freeunit_ui.app import create_app
 from freeunit_ui.settings import Settings
 
@@ -76,6 +74,11 @@ CONFIG: dict[str, Any] = {
 }
 
 STATUS: dict[str, Any] = {
+    "modules": {
+        "python": {"version": "3.14.2", "lib": "/usr/lib64/freeunit/python3.14.unit.so"},
+        "php": {"version": "8.5.1", "lib": "/usr/lib64/freeunit/php8.5.unit.so"},
+        "ruby": {"version": "4.0.1", "lib": "/usr/lib64/freeunit/ruby4.0.unit.so"},
+    },
     "connections": {"accepted": 184223, "active": 37, "idle": 12, "closed": 184174},
     "requests": {"total": 942117},
     "applications": {
@@ -155,6 +158,7 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Server", "Unit/1.37.3")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -241,6 +245,11 @@ def main() -> None:
     server = UnixServer(str(sock), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
+    # Writes demand every gate a real deployment needs, so the demo plays the
+    # authenticating proxy too: it adds the identity and the proxy secret to
+    # every request before the application sees it.
+    user = args.user or ("demo@localhost" if args.writes else "")
+    proxy_secret = "demo-only-not-a-real-proxy-secret-0123456789" if user else ""
     app = create_app(
         Settings(
             control=str(sock),
@@ -248,20 +257,27 @@ def main() -> None:
             secret_key="demo-only-not-a-real-secret-key-0123456789" if args.writes else "",
             snapshot_dir=workdir / "snapshots",
             session_cookie_secure=False,
-            auth_header="X-Demo-User" if args.user else "",
+            auth_header="X-Demo-User" if user else "",
+            require_auth=bool(user),
+            proxy_secret=proxy_secret,
+            proxy_secret_header="X-Demo-Proxy",  # noqa: S106 - a header name, not a secret
         )
     )
 
-    if args.user:
-        # Stand in for the reverse proxy asserting an identity.
-        @app.before_request
-        def _pretend_proxy() -> None:
-            request.environ["HTTP_X_DEMO_USER"] = args.user
+    if user:
+        inner = app.wsgi_app
+
+        def pretend_proxy(environ: dict[str, Any], start_response: Any) -> Any:
+            environ["HTTP_X_DEMO_USER"] = user
+            environ["HTTP_X_DEMO_PROXY"] = proxy_secret
+            return inner(environ, start_response)
+
+        app.wsgi_app = pretend_proxy  # type: ignore[method-assign]
 
     print(f"fake control API : {sock}")
     print(f"snapshots        : {workdir / 'snapshots'}")
     print(f"writes           : {'enabled' if args.writes else 'disabled'}")
-    print(f"identity         : {args.user or 'none'}")
+    print(f"identity         : {user or 'none'}")
     print(f"\n  http://{args.host}:{args.port}/\n")
     app.run(host=args.host, port=args.port)
 

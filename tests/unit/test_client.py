@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 import pytest
 
@@ -12,6 +14,7 @@ from freeunit_ui.unit import (
     UnitError,
     UnitWriteClient,
 )
+from freeunit_ui.unit.errors import UnitOutcomeUnknownError
 from freeunit_ui.unit.transport import build_client
 from tests.conftest import DEFAULT_ROUTES, make_client, make_handler
 
@@ -213,3 +216,68 @@ def test_names_stay_inside_their_path_segment(name: str) -> None:
     assert seen[1].startswith("/control/applications/")
     assert seen[1].endswith("/restart")
     assert seen[1].count("/") == 4
+
+
+def _write_client(handler: Any) -> UnitWriteClient:
+    return UnitWriteClient(
+        httpx.Client(transport=httpx.MockTransport(handler), base_url="http://u")
+    )
+
+
+def test_the_server_version_comes_from_the_server_header() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={}, headers={"Server": "Unit/1.37.3"})
+
+    with _write_client(handler) as client:
+        assert client.server_version is None
+        client.get_json("/status")
+        assert client.server_version == "1.37.3"
+
+
+@pytest.mark.parametrize("server", ["", "Unit", "Unit/"])
+def test_an_unusable_server_header_gives_no_version(server: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={}, headers={"Server": server})
+
+    with _write_client(handler) as client:
+        client.get_json("/status")
+        assert client.server_version is None
+
+
+def test_a_store_failure_is_marked_not_persisted() -> None:
+    # S6: since 1.37.0 this 500 means "running, but not on disk".
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": "Failed to store the configuration."})
+
+    with _write_client(handler) as client, pytest.raises(UnitAPIError) as caught:
+        client.put_json("/config", {})
+    assert caught.value.not_persisted
+
+
+def test_other_failures_are_not_marked_not_persisted() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": "Failed to apply new configuration."})
+
+    with _write_client(handler) as client, pytest.raises(UnitAPIError) as caught:
+        client.put_json("/config", {})
+    assert not caught.value.not_persisted
+    assert caught.value.title == "Failed to apply new configuration."
+
+
+@pytest.mark.parametrize("failure", [httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.ReadError])
+def test_no_answer_after_sending_is_outcome_unknown(failure: type[httpx.RequestError]) -> None:
+    # C7: the request left; unitd may have applied it.
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise failure("gone", request=request)
+
+    with _write_client(handler) as client, pytest.raises(UnitOutcomeUnknownError):
+        client.put_json("/config", {})
+
+
+def test_a_refused_connection_is_plainly_unreachable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    with _write_client(handler) as client, pytest.raises(UnitConnectionError) as caught:
+        client.put_json("/config", {})
+    assert not isinstance(caught.value, UnitOutcomeUnknownError)

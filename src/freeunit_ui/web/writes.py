@@ -8,36 +8,48 @@ allow it.
 Every change follows the same sequence, and the order matters:
 
 1. verify the CSRF token,
-2. re-read the subtree and compare it with the baseline the form was built from,
+2. check the document, and check the server: if unitd is running a configuration
+   it fell back to, writing would replace the saved one on disk, so the operator
+   is asked first,
+3. re-read the subtree and compare it with the baseline the form was built from,
    because the control API offers no ``ETag`` and two operators would otherwise
    silently overwrite each other,
-3. snapshot the whole configuration, because the API has no undo,
-4. apply, and surface the API's own validation error if it refuses.
+4. snapshot the whole configuration, because the API has no undo,
+5. apply, and surface the API's own validation error in the form if it refuses,
+6. record the outcome against the snapshot and in the audit log.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from typing import Any
 
 from flask import Blueprint, redirect, render_template, request, url_for
 from werkzeug.wrappers import Response
 
-from freeunit_ui.diff import compare
+from freeunit_ui import audit
+from freeunit_ui.diff import Change, compare
 from freeunit_ui.extensions import get_client, get_snapshots, get_write_client
+from freeunit_ui.pointers import to_segments
+from freeunit_ui.redact import redact
+from freeunit_ui.references import analyse
 from freeunit_ui.schema import SPEC_VERSION, describe
 from freeunit_ui.schema import scaffolds as scaffold_catalogue
 from freeunit_ui.schema.validation import Finding
 from freeunit_ui.schema.validation import check as check_document
-from freeunit_ui.unit.errors import UnitAPIError
+from freeunit_ui.snapshots import SnapshotError
+from freeunit_ui.unit.errors import UnitAPIError, UnitOutcomeUnknownError
 
+from . import notices
 from .auth import current_identity
 from .csrf import FIELD_NAME, CsrfError, issue_token, validate
 from .forms import CoercionError
 from .forms import build as build_form
 from .forms import merge as merge_form
-from .paths import breadcrumbs, split_config_path, to_api_path
+from .paths import breadcrumbs, join_config_path, split_config_path, to_api_path
+from .views import running_alarm
 
 bp = Blueprint("writes", __name__)
 
@@ -47,9 +59,19 @@ bp = Blueprint("writes", __name__)
 # the same URL serving the form and receiving the change, and snapshots sit at
 # the top level rather than under /edit for the same reason.
 
+#: Rerenders the form a change came from, with an error, as ``(body, status)``.
+Rerender = Callable[[str, int], tuple[str, int]]
+
+#: FreeUnit's own limit on a certificate bundle name, in bytes.
+_MAX_BUNDLE_NAME = 255
+
 
 class ConflictError(Exception):
     """The configuration changed between loading the form and submitting it."""
+
+
+class DuplicateKeyError(ValueError):
+    """A submitted JSON object names the same member twice."""
 
 
 def baseline_digest(payload: Any) -> str:
@@ -60,6 +82,37 @@ def baseline_digest(payload: Any) -> str:
     """
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """``object_pairs_hook`` refusing a member named twice.
+
+    ``json.loads`` keeps the last of two equal keys without a word, so a
+    pasted document could lose a member the operator can see in the editor.
+    """
+    found: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in found:
+            msg = f"{key!r} appears more than once in the same object"
+            raise DuplicateKeyError(msg)
+        found[key] = value
+    return found
+
+
+def parse_document(text: str) -> Any:
+    """Parse submitted JSON, refusing duplicate member names.
+
+    Raises:
+        DuplicateKeyError: An object names a member twice.
+        ValueError: The text is not JSON.
+    """
+    return json.loads(text, object_pairs_hook=_no_duplicates)
+
+
+def _config_url(segments: list[str]) -> str:
+    if not segments:
+        return url_for("web.config")
+    return url_for("web.config", subpath=join_config_path(segments))
 
 
 def _read_or_absent(api_path: str) -> tuple[Any, bool]:
@@ -77,6 +130,58 @@ def _read_or_absent(api_path: str) -> tuple[Any, bool]:
         raise
 
 
+def _alarm_findings() -> list[Finding]:
+    """A finding when unitd seems to be running a configuration it fell back to."""
+    with get_client() as reader:
+        alarm = running_alarm(reader.get_config())
+    if alarm is None:
+        return []
+    return [
+        Finding(
+            pointer="",
+            kind="running_config",
+            message=(
+                f"{alarm.reason} Applying any change makes unitd store what it is running "
+                "now over that file. Restore a snapshot, or put the saved file back, first."
+            ),
+        )
+    ]
+
+
+def _awaiting(findings: list[Finding]) -> bool:
+    """Whether any finding should stop an apply until confirmed."""
+    return any(f.needs_confirmation for f in findings)
+
+
+def _should_stop(findings: list[Finding]) -> bool:
+    """Whether to show the findings instead of applying."""
+    confirmed = request.form.get("confirm") == "yes"
+    return request.form.get("action") == "check" or (_awaiting(findings) and not confirmed)
+
+
+def _finish(
+    snapshot: str | None,
+    outcome: str,
+    action: str,
+    target: str,
+    document: Any,
+    *,
+    detail: str | None = None,
+) -> None:
+    """Record how a change ended, against its snapshot and in the audit log.
+
+    The change has already happened (or been refused) by now, so a snapshot
+    store that cannot record it must not turn into an error page claiming
+    otherwise; the audit line still says what happened.
+    """
+    if snapshot is not None:
+        try:
+            get_snapshots().record_outcome(snapshot, outcome)
+        except SnapshotError as exc:
+            detail = f"{detail + '; ' if detail else ''}outcome not recorded: {exc}"
+    audit.record(action, target, outcome, snapshot=snapshot, document=document, detail=detail)
+
+
 def _render_form(
     segments: list[str],
     *,
@@ -85,23 +190,25 @@ def _render_form(
     absent: bool = False,
     error: str | None = None,
     findings: list[Finding] | None = None,
-    awaiting_confirmation: bool = False,
     reason: str = "",
+    alarm: list[Finding] | None = None,
 ) -> str:
     """Render the editing form in any of its states."""
+    shown = findings or []
     return render_template(
         "edit.html",
         segments=segments,
         crumbs=breadcrumbs(segments),
-        subpath="/".join(segments),
+        subpath=join_config_path(segments),
         document=document,
         baseline=baseline,
         csrf_token=issue_token(),
         absent=absent,
         error=error,
-        findings=findings or [],
-        awaiting_confirmation=awaiting_confirmation,
+        findings=shown,
+        awaiting_confirmation=_awaiting(shown),
         reason=reason,
+        alarm=alarm or [],
         scaffolds=scaffold_catalogue.for_path(segments),
         info=describe(segments),
         spec_version=SPEC_VERSION,
@@ -126,6 +233,7 @@ def edit(subpath: str = "") -> str:
         document="" if absent and not chosen else document,
         baseline=baseline_digest(payload),
         absent=absent,
+        alarm=_alarm_findings(),
     )
 
 
@@ -139,41 +247,41 @@ def apply(subpath: str = "") -> Response | str | tuple[str, int]:
 
     submitted = request.form.get("document", "")
     baseline = request.form.get("baseline", "")
-    try:
-        document = json.loads(submitted)
-    except ValueError as exc:
-        return (
-            _render_form(
-                segments,
-                document=submitted,
-                baseline=baseline,
-                error=f"That is not valid JSON: {exc}",
-                reason=request.form.get("reason", ""),
-            ),
-            400,
+    reason = request.form.get("reason", "")
+
+    def rerender(error: str, status: int) -> tuple[str, int]:
+        page = _render_form(
+            segments, document=submitted, baseline=baseline, error=error, reason=reason
         )
+        return page, status
+
+    try:
+        document = parse_document(submitted)
+    except DuplicateKeyError as exc:
+        return rerender(f"That JSON is ambiguous: {exc}. Keep one of them.", 400)
+    except ValueError as exc:
+        return rerender(f"That is not valid JSON: {exc}", 400)
 
     # Advisory only. The bundled specification is pinned to one release while
     # the server is not, so findings warn and ask rather than refuse: the
     # operator can always proceed, and unitd remains the authority.
-    findings = check_document(segments, document)
-    confirmed = request.form.get("confirm") == "yes"
-    if request.form.get("action") == "check" or (findings and not confirmed):
+    findings = check_document(segments, document) + _alarm_findings()
+    if _should_stop(findings):
         return _render_form(
-            segments,
-            document=submitted,
-            baseline=baseline,
-            findings=findings,
-            awaiting_confirmation=bool(findings),
-            reason=request.form.get("reason", ""),
+            segments, document=submitted, baseline=baseline, findings=findings, reason=reason
         )
 
-    return _commit(segments, api_path, document, baseline, request.form.get("reason", ""))
+    return _commit(segments, api_path, document, baseline, reason, rerender)
 
 
 def _commit(
-    segments: list[str], api_path: str, document: Any, baseline: str, reason: str
-) -> Response:
+    segments: list[str],
+    api_path: str,
+    document: Any,
+    baseline: str,
+    reason: str,
+    rerender: Rerender,
+) -> Response | tuple[str, int]:
     """Snapshot, apply, verify and redirect. Shared by both editing modes.
 
     Held under the snapshot store's lock for its whole read-check-write
@@ -182,9 +290,11 @@ def _commit(
     first with no trace beyond a snapshot that already contains it.
     """
     snapshots = get_snapshots()
+    outcome: str | None = None
     with snapshots.lock():
         current, _ = _read_or_absent(api_path)
         if baseline_digest(current) != baseline:
+            audit.record("put", api_path, "conflict", document=document)
             msg = (
                 "The configuration changed while you were editing it. Reload the form "
                 "to see the current value before applying your change."
@@ -196,14 +306,25 @@ def _commit(
                 reader.get_config(), author=current_identity(), reason=reason.strip() or None
             )
 
-        with get_write_client() as writer:
-            writer.put_json(api_path, document)
+        try:
+            with get_write_client() as writer:
+                writer.put_json(api_path, document)
+        except UnitOutcomeUnknownError:
+            _finish(snapshot.name, "outcome unknown", "put", api_path, document)
+            raise
+        except UnitAPIError as error:
+            if not error.not_persisted:
+                _finish(snapshot.name, "rejected", "put", api_path, document, detail=str(error))
+                status = error.status_code if 400 <= error.status_code < 500 else 502
+                return rerender(f"FreeUnit refused this change: {error}", status)
+            outcome = "not stored"
 
-    stored, _ = _read_or_absent(api_path)
-    outcome = "applied" if baseline_digest(stored) == baseline_digest(document) else "differs"
-    return redirect(
-        url_for("web.config", subpath="/".join(segments), undo=snapshot.name, outcome=outcome)
-    )
+    if outcome is None:
+        stored, _ = _read_or_absent(api_path)
+        outcome = "applied" if baseline_digest(stored) == baseline_digest(document) else "differs"
+    _finish(snapshot.name, outcome, "put", api_path, document)
+    notices.push("applied", path=join_config_path(segments), undo=snapshot.name, outcome=outcome)
+    return redirect(_config_url(segments))
 
 
 @bp.get("/form/")
@@ -212,7 +333,13 @@ def form(subpath: str = "") -> str:
     """Show the structured editor for the members the specification describes."""
     segments = split_config_path(subpath)
     payload, absent = _read_or_absent(to_api_path(segments))
-    return _render_structured(segments, payload, baseline=baseline_digest(payload), absent=absent)
+    return _render_structured(
+        segments,
+        payload,
+        baseline=baseline_digest(payload),
+        absent=absent,
+        alarm=_alarm_findings(),
+    )
 
 
 def _render_structured(
@@ -223,9 +350,9 @@ def _render_structured(
     absent: bool = False,
     error: str | None = None,
     findings: list[Finding] | None = None,
-    awaiting_confirmation: bool = False,
     reason: str = "",
     overrides: dict[str, str] | None = None,
+    alarm: list[Finding] | None = None,
 ) -> str:
     """Render the structured editor in any of its states.
 
@@ -239,20 +366,22 @@ def _render_structured(
     the operator actually started editing.
     """
     model = build_form(segments, payload)
+    shown = findings or []
     return render_template(
         "form.html",
         segments=segments,
         crumbs=breadcrumbs(segments),
-        subpath="/".join(segments),
+        subpath=join_config_path(segments),
         model=model,
         overrides=overrides or {},
         baseline=baseline,
         csrf_token=issue_token(),
         absent=absent,
         error=error,
-        findings=findings or [],
-        awaiting_confirmation=awaiting_confirmation,
+        findings=shown,
+        awaiting_confirmation=_awaiting(shown),
         reason=reason,
+        alarm=alarm or [],
         spec_version=SPEC_VERSION,
     )
 
@@ -296,37 +425,37 @@ def form_apply(subpath: str = "") -> Response | str | tuple[str, int]:
             ),
             400,
         )
+
+    def rerender(error: str, status: int) -> tuple[str, int]:
+        page = _render_structured(
+            segments,
+            payload,
+            baseline=baseline,
+            absent=absent,
+            error=error,
+            reason=reason,
+            overrides=submitted,
+        )
+        return page, status
+
     try:
         document = merge_form(model, payload, submitted)
     except CoercionError as exc:
-        return (
-            _render_structured(
-                segments,
-                payload,
-                baseline=baseline,
-                absent=absent,
-                error=str(exc),
-                reason=reason,
-                overrides=submitted,
-            ),
-            400,
-        )
+        return rerender(str(exc), 400)
 
-    findings = check_document(segments, document)
-    confirmed = request.form.get("confirm") == "yes"
-    if request.form.get("action") == "check" or (findings and not confirmed):
+    findings = check_document(segments, document) + _alarm_findings()
+    if _should_stop(findings):
         return _render_structured(
             segments,
             document,
             baseline=baseline,
             absent=absent,
             findings=findings,
-            awaiting_confirmation=bool(findings),
             reason=reason,
             overrides=submitted,
         )
 
-    return _commit(segments, api_path, document, baseline, reason)
+    return _commit(segments, api_path, document, baseline, reason, rerender)
 
 
 @bp.get("/snapshots")
@@ -347,9 +476,28 @@ def restart(name: str) -> Response:
     page an operator visits, so it is reached here through a form with a token.
     """
     validate(request.form.get(FIELD_NAME))
-    with get_write_client() as writer:
-        writer.restart_application(name)
-    return redirect(url_for("web.dashboard", restarted=name))
+    try:
+        with get_write_client() as writer:
+            writer.restart_application(name)
+    except UnitAPIError as error:
+        audit.record("restart", name, "rejected", detail=str(error))
+        raise
+    audit.record("restart", name, "restarted")
+    notices.push("restarted", name=name)
+    return redirect(url_for("web.dashboard"))
+
+
+def _bundle_name_problem(name: str) -> str:
+    """Why FreeUnit would refuse ``name`` for a certificate bundle, or ``""``."""
+    if not name:
+        return "A bundle name is required."
+    if "/" in name:
+        return "A bundle name cannot contain a slash."
+    if name.startswith("."):
+        return "A bundle name cannot start with a dot."
+    if len(name.encode("utf-8")) > _MAX_BUNDLE_NAME:
+        return f"A bundle name cannot be longer than {_MAX_BUNDLE_NAME} bytes."
+    return ""
 
 
 @bp.get("/certificates/upload")
@@ -365,8 +513,14 @@ def certificate_upload() -> Response | tuple[str, int]:
     """Store a certificate bundle under a chosen name.
 
     The bundle contains a private key, so it is never snapshotted and never
-    echoed back into the form: a failed upload asks for the file again rather
-    than redisplaying key material in a page that could be cached or shouldered.
+    echoed back into the form: a failed upload, or one that needs confirming,
+    asks for the file again rather than redisplaying key material in a page
+    that could be cached or shouldered.
+
+    Replacing an existing bundle needs an explicit confirmation naming it.
+    FreeUnit never returns a stored private key, so a replaced one cannot be
+    put back from here; the confirmation shows what is about to be lost and
+    which listeners use it.
     """
     validate(request.form.get(FIELD_NAME))
     name = request.form.get("name", "").strip()
@@ -374,22 +528,59 @@ def certificate_upload() -> Response | tuple[str, int]:
     pasted = request.form.get("pasted", "")
     bundle = upload.read() if upload and upload.filename else pasted.encode("utf-8")
 
-    problem = ""
-    if not name:
-        problem = "A bundle name is required."
-    elif "/" in name or name in {".", ".."}:
-        problem = "A bundle name cannot contain a slash."
-    elif b"BEGIN" not in bundle:
+    problem = _bundle_name_problem(name)
+    if not problem and b"BEGIN" not in bundle:
         problem = "That does not look like PEM: no BEGIN marker was found."
-
     if problem:
         return render_template(
             "certificate.html", csrf_token=issue_token(), name=name, error=problem
         ), 400
 
-    with get_write_client() as writer:
-        writer.put_certificate(name, bundle)
-    return redirect(url_for("web.certificates", stored=name))
+    with get_client() as reader:
+        existing = reader.get_certificates()
+        if name in existing and request.form.get("replace") != name:
+            users = [
+                r.source
+                for r in analyse(reader.get_config(), set(existing)).references
+                if r.kind == "certificate" and r.target == name
+            ]
+            return render_template(
+                "certificate.html",
+                csrf_token=issue_token(),
+                name=name,
+                existing=existing[name],
+                users=users,
+            ), 409
+
+    try:
+        with get_write_client() as writer:
+            writer.put_certificate(name, bundle)
+    except UnitOutcomeUnknownError:
+        audit.record("certificate", name, "outcome unknown", document=bundle)
+        raise
+    except UnitAPIError as error:
+        audit.record("certificate", name, "rejected", document=bundle, detail=str(error))
+        status = error.status_code if 400 <= error.status_code < 500 else 502
+        return render_template(
+            "certificate.html",
+            csrf_token=issue_token(),
+            name=name,
+            error=f"FreeUnit refused this bundle: {error}",
+        ), status
+    audit.record("certificate", name, "replaced" if name in existing else "stored", document=bundle)
+    notices.push("stored", name=name)
+    return redirect(url_for("web.certificates"))
+
+
+def _redacted(change: Change) -> Change:
+    """Hide application environment values inside one reported change."""
+    segments = to_segments(change.pointer)
+    return Change(
+        pointer=change.pointer,
+        kind=change.kind,
+        before=redact(segments, change.before),
+        after=redact(segments, change.after),
+    )
 
 
 @bp.get("/snapshots/<name>/diff")
@@ -415,7 +606,7 @@ def diff(name: str) -> str:
         "diff.html",
         snapshot=snapshot,
         later_label=later_label,
-        changes=compare(snapshot.load(), later),
+        changes=[_redacted(change) for change in compare(snapshot.load(), later)],
         others=[s for s in store.list() if s.name != name],
     )
 
@@ -433,19 +624,33 @@ def restore(name: str) -> Response:
     validate(request.form.get(FIELD_NAME))
     store = get_snapshots()
     document = store.get(name).load()
+    target = f"snapshot {name}"
 
     with store.lock():
         # Snapshot the state we are about to replace, so restoring is itself undoable.
         with get_client() as reader:
-            store.save(
+            before = store.save(
                 reader.get_config(),
                 author=current_identity(),
                 reason=f"before restoring snapshot {name}",
             )
 
-        with get_write_client() as writer:
-            writer.put_json("/config", document)
+        try:
+            with get_write_client() as writer:
+                writer.put_json("/config", document)
+        except UnitOutcomeUnknownError:
+            _finish(before.name, "outcome unknown", "restore", target, document)
+            raise
+        except UnitAPIError as error:
+            if not error.not_persisted:
+                _finish(before.name, "rejected", "restore", target, document, detail=str(error))
+                raise
+            outcome = "not stored"
+        else:
+            outcome = "applied"
 
+    _finish(before.name, outcome, "restore", target, document)
+    notices.push("applied", path="", undo=before.name, outcome=outcome)
     return redirect(url_for("web.config"))
 
 

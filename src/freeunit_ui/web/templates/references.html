@@ -49,13 +49,13 @@
 {% if report.unused_applications or report.unused_certificates %}
 <ul class="members">
   {% for name in report.unused_applications %}
-  <li><a href="{{ url_for('web.config', subpath='applications/' ~ name) }}">application {{ name }}</a></li>
+  <li><a href="{{ url_for('web.config', subpath=['applications', name] | config_path) }}">application {{ name }}</a></li>
   {% endfor %}
   {% for name in report.unused_certificates %}
   <li><a href="{{ url_for('web.certificates') }}">certificate {{ name }}</a></li>
   {% endfor %}
 </ul>
-<p class="hint">Not necessarily wrong — an application may be reached only through a destination built from variables, which is resolved per request.</p>
+<p class="hint">Not necessarily wrong — an application may be reached only through a destination built from variables, which is resolved per request. Since FreeUnit 1.37.3 such a destination cannot select a name containing a slash.</p>
 {% else %}
 <p class="empty">Everything configured is referred to.</p>
 {% endif %}

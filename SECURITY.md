@@ -10,15 +10,19 @@ the complete server configuration.
 This project therefore assumes:
 
 1. **The interface is not internet facing.** It binds to loopback by default and ships no
-   authentication of its own. Authentication and authorisation are delegated to a reverse proxy.
-2. **The process is privileged.** Since FreeUnit 1.36.0 the UNIX control socket rejects peers
-   whose effective UID is neither root nor the user unitd runs as, so this process necessarily
-   runs as one of them. Compromise of this process is compromise of unitd.
-3. **Only trusted operators reach it.** There is no multi-user model, no per-user permissions
-   and no audit log. With writes enabled, anyone who reaches this interface can reconfigure
-   FreeUnit, which is equivalent to code execution on the host.
+   authentication of its own. Authentication is delegated to a reverse proxy, which proves it is
+   the proxy with a shared secret; authorisation is the proxy's plus an optional allow-list.
+2. **The control API is a UNIX socket.** unitd checks peer credentials only there (root, its own
+   user, and since 1.37.0 `--control-user`/`--control-group`). On TCP every local process is
+   already root-equivalent, which no interface can fix; writes refuse TCP unless explicitly
+   allowed.
+3. **The process is privileged.** It is one of the peers unitd accepts. Compromise of this process
+   is compromise of unitd.
+4. **Only trusted operators reach it.** There is no per-user permission model. With writes
+   enabled, anyone who reaches this interface can reconfigure FreeUnit, which is equivalent to
+   code execution on the host; every attempt is recorded in an audit log.
 
-If you cannot satisfy points 1 and 3, do not deploy this.
+If you cannot satisfy points 1, 2 and 4, do not deploy this.
 
 ## Design decisions that follow from that
 
@@ -27,10 +31,27 @@ If you cannot satisfy points 1 and 3, do not deploy this.
 - The read path uses `UnitClient`, which has no write method at all. Writing needs
   `UnitWriteClient`, which only the write views construct, so a read view cannot be tricked into
   writing even when the application is configured to allow changes.
-- Enabling writes requires an explicit `FREEUNIT_UI_SECRET_KEY`; the application refuses to start
-  otherwise. Write forms carry a CSRF token in a `SameSite=Strict`, `HttpOnly` session cookie.
+- Enabling writes requires `FREEUNIT_UI_REQUIRE_AUTH` with an identity header, a proxy secret, a
+  stable signing key, and a UNIX control socket; the application refuses to start otherwise, and
+  the built-in development server refuses writes off loopback. Write forms carry a CSRF token in a
+  `SameSite=Strict`, `HttpOnly`, `__Host-` session cookie.
+- With a proxy secret configured, a request without it (constant-time compared) is refused before
+  its identity header is read: FreeUnit creates UNIX listener sockets `0666`, so the socket
+  directory's group is the only other barrier, and that group often contains more than nginx.
+- Banners after a change (undo, restarted, stored) come from the signed session, never from the
+  URL, so a crafted link cannot offer to "undo" into an arbitrary old snapshot.
 - Changes are refused if the subtree moved since the form was built, and the whole configuration
-  is snapshotted before every change. Snapshots are `0600` in a `0700` directory.
+  is snapshotted before every change. Snapshots are `0600` in a `0700` directory, and record how
+  the change ended.
+- If unitd is running its empty default configuration (or one far smaller than the newest
+  snapshot), every write asks for a second confirmation: the next store replaces the saved
+  configuration on disk, possibly the only copy.
+- Every write attempt is logged as a JSON line on `freeunit_ui.audit`: identity, remote address,
+  action, target, outcome, snapshot, and the SHA-256 of the document - never the document.
+- Application environment values are hidden on browse and diff pages. Snapshots and the JSON
+  editor keep them, because restoring and editing need the real values.
+- Control API traffic ignores `HTTP_PROXY` and friends, so configuration and private keys never
+  take a detour through a proxy.
 - No JavaScript is served, which lets the Content-Security-Policy be `default-src 'none'` with
   no `script-src` allowance at all.
 - With writes disabled, there is no session cookie and no secret key: nothing needs signing when
@@ -41,7 +62,24 @@ If you cannot satisfy points 1 and 3, do not deploy this.
 
 ## What has been reviewed
 
-An audit of 0.4 covered authentication coverage, CSRF, injection, secret handling, resource
+An audit of 0.4.0 on 2026-12-11 against FreeUnit 1.37.3 found that it was not fit to deploy on a
+host whose control API is on TCP, and led to 0.5.0:
+
+- **Writes without authentication.** Writes could be enabled with no identity requirement, and the
+  development server would serve them on any address. Now refused at startup and in the CLI.
+- **Identity header trusted too widely.** Any process able to reach the application socket could
+  assert any identity. Now gated by a proxy secret and an optional allow-list.
+- **The guided form changed an application's `type`.** `"python 3.14"` became `"python"`, which
+  unitd reads as "newest installed". Fixed; the test now submits what the rendered form submits.
+- **A dropped configuration went unnoticed.** After unitd fell back to its empty default, the first
+  write would have replaced the saved configuration. Now an alarm and a second confirmation.
+- **A crafted `?undo=` link** offered one-click replacement of the configuration with any old
+  snapshot. Banners now come from the session.
+- Also: certificate replacement without confirmation; a store failure reported as a rejection;
+  application secrets shown on read pages; proxy variables honoured for control traffic; `unix:`
+  listeners unbrowsable; no audit log; Flask floor too low; no lock file.
+
+An earlier audit of 0.4 covered authentication coverage, CSRF, injection, secret handling, resource
 limits and dependencies. Findings and their fixes:
 
 - **HTML injection through configuration member names.** The panel listing members the bundled
@@ -60,8 +98,11 @@ Checked and found sound: every mutating endpoint validates a CSRF token; `requir
 every route including static assets, with only `/healthz` exempt by design; configuration paths
 reject empty and relative segments; snapshot names are matched against the listing rather than
 used to build a path; reflected query parameters are escaped; security headers are present on
-error responses too; the package logs nothing; snapshots never contain certificate material; and
-no dependency has a known vulnerability.
+error responses too; and snapshots never contain certificate material.
+
+Dependencies are pinned with hashes in `requirements.lock`; check it with `pip-audit -r
+requirements.lock` before deploying, since "no known vulnerability" is only ever true on the day it
+was checked.
 
 ## Supported versions
 

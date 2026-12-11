@@ -96,3 +96,55 @@ def test_corrupt_snapshot_is_reported(tmp_path: Path) -> None:
     snapshot.path.write_text("{ not json")
     with pytest.raises(SnapshotError):
         snapshot.load()
+
+
+def test_an_outcome_is_recorded_against_the_snapshot(tmp_path: Path) -> None:
+    store = SnapshotStore(tmp_path)
+    snapshot = store.save(DOC, author="alice", reason="why")
+    assert store.list()[0].outcome is None
+    store.record_outcome(snapshot.name, "rejected")
+    listed = store.list()[0]
+    assert (listed.outcome, listed.author, listed.reason) == ("rejected", "alice", "why")
+    meta = tmp_path / f"{snapshot.name}.meta.json"
+    assert stat.S_IMODE(meta.stat().st_mode) == 0o600
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_recording_an_outcome_for_an_unknown_snapshot_fails(tmp_path: Path) -> None:
+    with pytest.raises(SnapshotNotFoundError):
+        SnapshotStore(tmp_path).record_outcome("20990101T000000000000Z", "applied")
+
+
+def test_an_unwritable_outcome_is_a_snapshot_error(tmp_path: Path) -> None:
+    store = SnapshotStore(tmp_path)
+    snapshot = store.save(DOC)
+    tmp_path.chmod(0o500)
+    try:
+        with pytest.raises(SnapshotError, match="outcome"):
+            store.record_outcome(snapshot.name, "applied")
+    finally:
+        tmp_path.chmod(0o700)
+
+
+def test_a_lock_that_cannot_be_opened_is_a_snapshot_error(tmp_path: Path) -> None:
+    # C6: this used to escape as a bare OSError and a 500.
+    store = SnapshotStore(tmp_path)
+    (tmp_path / ".lock").mkdir()
+    with pytest.raises(SnapshotError, match="lock"), store.lock():
+        pass  # pragma: no cover - never entered
+
+
+def test_a_failure_to_prune_does_not_fail_the_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = SnapshotStore(tmp_path, keep=1)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    store.save(DOC, now=start)
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    store.save(DOC, now=start + timedelta(seconds=1))
+    assert "cannot prune" in caplog.text
+    assert len(store.list()) == 2

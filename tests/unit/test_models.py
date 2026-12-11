@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from freeunit_ui.unit.models import CertificateBundle, CertificateValidity
+from freeunit_ui.unit.models import CertificateBundle, CertificateValidity, Status
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -48,3 +48,36 @@ def test_leaf_is_first_chain_entry_or_none() -> None:
     )
     assert bundle.leaf is not None
     assert bundle.leaf.subject.common_name == "first"
+
+
+def test_a_single_digit_day_parses_to_the_right_date() -> None:
+    # C3: the "%e" format never matched; the double space must still parse.
+    parsed = CertificateValidity(until="Mar  4 12:00:00 2026 GMT").not_after
+    assert parsed == datetime(2026, 3, 4, 12, tzinfo=UTC)
+
+
+def test_modules_are_normalised_to_lists() -> None:
+    status = Status.model_validate(
+        {
+            "modules": {
+                "python": {"version": "3.14.2", "lib": "/x/python3.14.unit.so"},
+                "php": [
+                    {"version": "8.5.1", "lib": "/x/php8.5.unit.so"},
+                    {"version": "8.4.9", "lib": "/x/php8.4.unit.so"},
+                ],
+            }
+        }
+    )
+    assert status.modules is not None
+    assert [m.version for m in status.modules["python"]] == ["3.14.2"]
+    assert [m.version for m in status.modules["php"]] == ["8.5.1", "8.4.9"]
+
+
+def test_absent_modules_are_none_not_empty() -> None:
+    assert Status.model_validate({}).modules is None
+
+
+def test_the_fingerprint_is_read_when_reported() -> None:
+    bundle = CertificateBundle.model_validate({"fingerprint": "AB:CD", "chain": []})
+    assert bundle.fingerprint == "AB:CD"
+    assert CertificateBundle().fingerprint is None

@@ -45,7 +45,13 @@ def test_restart_route_absent_without_writes(web: FlaskClient) -> None:
 
 
 def test_the_overview_confirms_a_restart(writer: FlaskClient) -> None:
-    assert "Restarted" in writer.get("/?restarted=blog").get_data(as_text=True)
+    token = token_from(writer, "/")
+    response = writer.post("/applications/blog/restart", data={"csrf_token": token})
+    assert "Restarted" in writer.get(response.headers["Location"]).get_data(as_text=True)
+
+
+def test_a_restart_banner_cannot_be_forged_by_url(writer: FlaskClient) -> None:
+    assert "Restarted" not in writer.get("/?restarted=blog").get_data(as_text=True)
 
 
 # --- certificate upload ----------------------------------------------------

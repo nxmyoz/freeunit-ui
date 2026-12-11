@@ -22,7 +22,20 @@ from . import accepted_types, describe, first_word, raw_properties
 #: hostile or generated document from costing anything noticeable.
 _MAX_DEPTH = 6
 
-Kind = Literal["missing_required", "unknown_member", "wrong_type", "not_in_enum"]
+Kind = Literal[
+    "missing_required",
+    "unknown_member",
+    "wrong_type",
+    "not_in_enum",
+    "will_fail",
+    "risky",
+    "note",
+    "running_config",
+]
+
+#: Variables whose value starts with "/" by construction: the normalised path
+#: and the request target. Every other variable is client-chosen text.
+_PATH_VARIABLES = frozenset({"uri", "request_uri"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,9 +51,15 @@ class Finding:
         """Whether this is likely a real mistake rather than specification drift.
 
         An unrecognised member is the one finding a newer server would disagree
-        with, so it is presented differently.
+        with, and a note is information rather than a problem, so both are
+        presented differently.
         """
-        return self.kind != "unknown_member"
+        return self.kind not in {"unknown_member", "note"}
+
+    @property
+    def needs_confirmation(self) -> bool:
+        """Whether applying should stop and ask. Notes are shown by Check only."""
+        return self.kind != "note"
 
 
 def _check(segments: list[str], value: Any, pointer: str, depth: int) -> list[Finding]:
@@ -125,6 +144,114 @@ def _check(segments: list[str], value: Any, pointer: str, depth: int) -> list[Fi
     return findings
 
 
+def _leading_variable(template: str) -> str | None:
+    """Name of the variable a template starts with, if it starts with one."""
+    if not template.startswith("$"):
+        return None
+    body = template[1:]
+    if body.startswith("{"):
+        return body[1:].partition("}")[0]
+    name = ""
+    for char in body:
+        if not (char.isalnum() or char == "_"):
+            break
+        name += char
+    return name
+
+
+def _rewrite_findings(value: str, pointer: str) -> list[Finding]:
+    """FreeUnit 1.37.3 semantics of ``rewrite`` that the specification does not state."""
+    if "`" in value:
+        return [
+            Finding(
+                pointer=pointer,
+                kind="note",
+                message=(
+                    "An njs template's result is used as data since FreeUnit 1.37.3, not "
+                    'decoded again, and must start with "/" or the request gets a 500.'
+                ),
+            )
+        ]
+    if "$" not in value:
+        if value.startswith("/"):
+            return []
+        return [
+            Finding(
+                pointer=pointer,
+                kind="will_fail",
+                message=(
+                    f'{value!r} does not start with "/". FreeUnit 1.37.3 accepts this '
+                    "configuration but answers every request this action handles with 500."
+                ),
+            )
+        ]
+    leading = _leading_variable(value)
+    if leading is not None and leading not in _PATH_VARIABLES:
+        return [
+            Finding(
+                pointer=pointer,
+                kind="risky",
+                message=(
+                    f"This rewrite starts with ${leading}, which the client chooses. Since "
+                    'FreeUnit 1.37.3 a result that does not start with "/" gets a 500; '
+                    "before, it could escape a share directory. Start it with a literal "
+                    '"/".'
+                ),
+            )
+        ]
+    return [
+        Finding(
+            pointer=pointer,
+            kind="note",
+            message=(
+                "Since FreeUnit 1.37.3 a variable's value is inserted as data: it is not "
+                "percent-decoded again, so %2F stays %2F in the rewritten path."
+            ),
+        )
+    ]
+
+
+def _pass_findings(value: str, pointer: str) -> list[Finding]:
+    """FreeUnit 1.37.3 semantics of a ``pass`` built from variables."""
+    if "$" not in value and "`" not in value:
+        return []
+    return [
+        Finding(
+            pointer=pointer,
+            kind="note",
+            message=(
+                "Since FreeUnit 1.37.3 a variable's value in pass is used as data, not "
+                "percent-decoded, so it cannot select an application, route or upstream "
+                'whose name contains "/".'
+            ),
+        )
+    ]
+
+
+def _semantics(value: Any, pointer: str, depth: int) -> list[Finding]:
+    """Walk a document for ``rewrite`` and ``pass`` strings, wherever they sit.
+
+    These are behaviour, not shape, so the specification cannot express them,
+    and they sit inside route arrays the schema walk above does not enter.
+    """
+    if depth > _MAX_DEPTH * 2:
+        return []
+    found: list[Finding] = []
+    if isinstance(value, dict):
+        for key, child in value.items():
+            here = f"{pointer}/{escape(key)}"
+            if key == "rewrite" and isinstance(child, str):
+                found += _rewrite_findings(child, here)
+            elif key == "pass" and isinstance(child, str):
+                found += _pass_findings(child, here)
+            else:
+                found += _semantics(child, here, depth + 1)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            found += _semantics(child, f"{pointer}/{index}", depth + 1)
+    return found
+
+
 def check(segments: list[str], document: Any) -> list[Finding]:
     """Return everything the specification suggests is wrong with ``document``.
 
@@ -133,12 +260,19 @@ def check(segments: list[str], document: Any) -> list[Finding]:
         document: The document as submitted.
 
     Returns:
-        Findings, likely mistakes before specification drift. An empty list
-        means the bundled specification has no objection, which is not a
-        promise that unitd will accept it.
+        Findings, likely mistakes before specification drift and notes last. An
+        empty list means nothing here objects, which is not a promise that
+        unitd will accept it.
     """
     findings = _check(segments, document, "", 0)
-    findings.sort(key=lambda f: (not f.is_certain, f.pointer))
+    leaf = segments[-1] if segments else None
+    if leaf == "rewrite" and isinstance(document, str):
+        findings += _rewrite_findings(document, "/")
+    elif leaf == "pass" and isinstance(document, str):
+        findings += _pass_findings(document, "/")
+    else:
+        findings += _semantics(document, "", 0)
+    findings.sort(key=lambda f: (f.kind == "note", not f.is_certain, f.pointer))
     return findings
 
 

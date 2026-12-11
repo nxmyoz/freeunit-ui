@@ -337,3 +337,25 @@ def test_a_bad_value_is_reported_without_writing(writer: FlaskClient, recorder: 
 
 def test_form_routes_absent_when_writes_are_disabled(web: FlaskClient) -> None:
     assert web.get("/form/applications/blog").status_code == 404
+
+
+def test_merge_keeps_a_versioned_type_when_the_bare_name_comes_back() -> None:
+    # M4: 0.4 rewrote "python 3.14" to "python" on every guided submit, and
+    # unitd then picks the newest Python installed.
+    document = {**APP, "type": "python 3.14"}
+    model = build(["applications", "blog"], document)
+    merged = merge(model, document, {"member__type": "python", "member__module": "blog.wsgi"})
+    assert merged["type"] == "python 3.14"
+
+
+def test_merge_changes_the_language_when_asked() -> None:
+    document = {**APP, "type": "python 3.14"}
+    model = build(["applications", "blog"], document)
+    merged = merge(model, document, {"member__type": "php", "member__module": "blog.wsgi"})
+    assert merged["type"] == "php"
+
+
+def test_the_form_offers_the_stored_versioned_type(writer: FlaskClient) -> None:
+    body = writer.get("/form/applications/blog").get_data(as_text=True)
+    assert '<option value="python 3" selected>python 3</option>' in body
+    assert '<option value="python">' not in body

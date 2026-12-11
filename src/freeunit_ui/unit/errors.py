@@ -14,8 +14,18 @@ class UnitConnectionError(UnitError):
 
     This is usually a wrong socket path, missing permissions on the socket, or
     unitd not running. Since 1.36.0 unitd also rejects peers on a UNIX socket
-    whose effective UID is neither root nor the user unitd runs as, which
-    surfaces here as a refused connection rather than an HTTP error.
+    whose effective UID is neither root nor the user unitd runs as (or, since
+    1.37.0, a member of ``--control-group``), which surfaces here as a refused
+    connection rather than an HTTP error.
+    """
+
+
+class UnitOutcomeUnknownError(UnitConnectionError):
+    """A mutating request was sent, but no answer arrived.
+
+    unitd may or may not have applied it: a timeout after the request left is
+    not a refusal. Reported apart from "unreachable" so the operator checks the
+    running configuration instead of assuming nothing happened and retrying.
     """
 
 
@@ -32,6 +42,10 @@ class UnitAPIError(UnitError):
             available since FreeUnit 1.36.1.
     """
 
+    #: unitd's answer when a configuration was applied but could not be written
+    #: to disk (FreeUnit 1.37.0 and newer). It is running; a restart reverts it.
+    STORE_FAILED = "Failed to store the configuration."
+
     def __init__(
         self,
         status_code: int,
@@ -39,6 +53,7 @@ class UnitAPIError(UnitError):
         *,
         location: str | None = None,
         suggestion: str | None = None,
+        title: str | None = None,
     ) -> None:
         """Initialise the error from a decoded API error response."""
         super().__init__(detail)
@@ -46,6 +61,7 @@ class UnitAPIError(UnitError):
         self.detail = detail
         self.location = location
         self.suggestion = suggestion
+        self.title = title
 
     @classmethod
     def from_payload(cls, status_code: int, payload: Any) -> UnitAPIError:
@@ -58,7 +74,8 @@ class UnitAPIError(UnitError):
         if not isinstance(payload, dict):
             return cls(status_code, f"Unexpected error response: {payload!r}")
 
-        detail = payload.get("detail") or payload.get("error") or "Unknown error"
+        title = payload.get("error")
+        detail = payload.get("detail") or title or "Unknown error"
         location = payload.get("location")
         path = location.get("path") if isinstance(location, dict) else None
         suggestion = payload.get("suggestion")
@@ -67,7 +84,20 @@ class UnitAPIError(UnitError):
             str(detail),
             location=path if isinstance(path, str) else None,
             suggestion=suggestion if isinstance(suggestion, str) else None,
+            title=title if isinstance(title, str) else None,
         )
+
+    @property
+    def not_persisted(self) -> bool:
+        """Whether unitd applied the change but failed to store it.
+
+        Since 1.37.0 a 500 with this message means the new configuration is
+        running but not on disk, so it is not a rejection: treating it as one
+        would tell the operator nothing changed when the opposite is true.
+        """
+        if self.status_code != 500:
+            return False
+        return self.STORE_FAILED in self.detail or self.STORE_FAILED in (self.title or "")
 
     def __str__(self) -> str:
         """Render the error with its location and suggestion when present."""

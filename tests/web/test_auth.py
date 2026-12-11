@@ -13,7 +13,7 @@ from freeunit_ui.app import create_app
 from freeunit_ui.settings import ConfigurationError, Settings
 from freeunit_ui.unit import UnitWriteClient
 from tests.conftest import DEFAULT_ROUTES, make_client, make_handler
-from tests.web.conftest import token_from
+from tests.web.conftest import PROXY_HEADER, PROXY_SECRET, token_from, write_settings
 
 HEADER = "X-Forwarded-User"
 
@@ -78,18 +78,11 @@ def test_snapshots_record_who_made_the_change(tmp_path: Path) -> None:
         )
 
     app = create_app(
-        Settings(
-            auth_header=HEADER,
-            require_auth=True,
-            enable_writes=True,
-            secret_key="k" * 40,
-            snapshot_dir=tmp_path / "s",
-            session_cookie_secure=False,
-        ),
+        write_settings(tmp_path / "s"),
         client_factory=factory,
         write_client_factory=factory,
     )
-    headers = {HEADER: "alice@example.com"}
+    headers = {HEADER: "alice@example.com", PROXY_HEADER: PROXY_SECRET}
     client: FlaskClient
     with app.test_client() as client:
         token = token_from(client, "/edit/", headers=headers)

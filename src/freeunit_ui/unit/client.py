@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .errors import UnitAPIError, UnitConnectionError, UnitError
+from .errors import UnitAPIError, UnitConnectionError, UnitError, UnitOutcomeUnknownError
 from .models import CertificateBundle, Status
 from .transport import build_client
 
@@ -30,6 +30,15 @@ class UnitClient:
         supply ``httpx.MockTransport`` instead of a real socket.
         """
         self._http = http
+        #: ``Server`` header of the last response, e.g. ``Unit/1.37.3``.
+        self.server: str | None = None
+
+    @property
+    def server_version(self) -> str | None:
+        """The release unitd reported in its ``Server`` header, if any."""
+        if not self.server or "/" not in self.server:
+            return None
+        return self.server.rsplit("/", 1)[1].strip() or None
 
     @classmethod
     def connect(cls, control: str, *, timeout: float = 10.0) -> Self:
@@ -73,6 +82,7 @@ class UnitClient:
             msg = f"Cannot reach the FreeUnit control API: {exc}"
             raise UnitConnectionError(msg) from exc
 
+        self.server = response.headers.get("server", self.server)
         if response.is_success:
             return response.json()
 
@@ -136,8 +146,10 @@ class UnitWriteClient(UnitClient):
 
         Raises:
             UnitConnectionError: The socket could not be reached.
+            UnitOutcomeUnknownError: Sent, but no answer arrived.
             UnitAPIError: unitd rejected the document. For FreeUnit 1.36.1 and
                 newer the error carries a JSON Pointer to the offending member.
+                ``not_persisted`` on it means it was applied but not stored.
         """
         return self._send("PUT", path, payload)
 
@@ -180,10 +192,20 @@ class UnitWriteClient(UnitClient):
                 response = self._http.request(method, path)
             else:
                 response = self._http.request(method, path, json=payload)
+        except (httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.ReadError) as exc:
+            # The request left; whether unitd acted on it is not known. Hosts
+            # with multi-second fsync stalls make this a real case, not a
+            # theoretical one.
+            msg = (
+                f"The request was sent but FreeUnit did not answer ({exc}). It may or "
+                "may not have been applied."
+            )
+            raise UnitOutcomeUnknownError(msg) from exc
         except httpx.HTTPError as exc:
             msg = f"Cannot reach the FreeUnit control API: {exc}"
             raise UnitConnectionError(msg) from exc
 
+        self.server = response.headers.get("server", self.server)
         if response.is_success:
             return response.json()
 

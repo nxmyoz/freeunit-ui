@@ -8,11 +8,14 @@ it is carried as opaque JSON and rendered generically.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-# Formats unitd has used for certificate validity timestamps.
-_VALIDITY_FORMATS = ("%b %d %H:%M:%S %Y %Z", "%b %e %H:%M:%S %Y %Z", "%Y-%m-%dT%H:%M:%S%z")
+# Formats unitd has used for certificate validity timestamps. OpenSSL pads a
+# single-digit day with a space ("Jan  1"); whitespace is collapsed before
+# parsing, and %d accepts the unpadded day, so one format covers both.
+_VALIDITY_FORMATS = ("%b %d %H:%M:%S %Y %Z", "%Y-%m-%dT%H:%M:%S%z")
 
 
 class _Model(BaseModel):
@@ -74,13 +77,35 @@ class Telemetry(_Model):
     spans: TelemetrySpans = Field(default_factory=TelemetrySpans)
 
 
-class Status(_Model):
-    """Decoded ``/status`` document."""
+class LanguageModule(_Model):
+    """One loaded language module, as ``/status/modules`` lists it."""
 
+    version: str = ""
+    lib: str = ""
+
+
+class Status(_Model):
+    """Decoded ``/status`` document.
+
+    ``modules`` is ``None`` when the server does not report it (before 1.33),
+    which is different from reporting that nothing is loaded.
+    """
+
+    modules: dict[str, tuple[LanguageModule, ...]] | None = None
     connections: Connections = Field(default_factory=Connections)
     requests: Requests = Field(default_factory=Requests)
     applications: dict[str, ApplicationStatus] = Field(default_factory=dict)
     telemetry: Telemetry | None = None
+
+    @field_validator("modules", mode="before")
+    @classmethod
+    def _one_or_many(cls, value: Any) -> Any:
+        """Accept one module of a language as an object and several as an array."""
+        if not isinstance(value, dict):
+            return value
+        return {
+            name: [entry] if isinstance(entry, dict) else entry for name, entry in value.items()
+        }
 
 
 class CertificateSubject(_Model):
@@ -106,7 +131,7 @@ class CertificateValidity(_Model):
             return None
         for fmt in _VALIDITY_FORMATS:
             try:
-                parsed = datetime.strptime(value.strip(), fmt)
+                parsed = datetime.strptime(" ".join(value.split()), fmt)
             except ValueError:
                 continue
             return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
@@ -135,9 +160,14 @@ class CertificateChainEntry(_Model):
 
 
 class CertificateBundle(_Model):
-    """A certificate bundle stored under ``/certificates/{name}``."""
+    """A certificate bundle stored under ``/certificates/{name}``.
+
+    ``fingerprint`` is the SHA-256 fingerprint of the leaf, which FreeUnit
+    reports since 1.37.0 in ``openssl x509 -fingerprint -sha256`` form.
+    """
 
     key: str | None = None
+    fingerprint: str | None = None
     chain: list[CertificateChainEntry] = Field(default_factory=list)
 
     @property

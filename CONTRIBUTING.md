@@ -9,22 +9,40 @@ not negotiable in review:
 
 1. **No JavaScript.** The Content-Security-Policy forbids scripts entirely. Adding one inline
    handler silently weakens the whole policy.
-2. **Write paths keep their rails.** Anything issuing a non-`GET` request must go through
+2. **No rounded corners**, native controls included - `app.css` resets them; keep it that way.
+3. **Write paths keep their rails.** Anything issuing a non-`GET` request must go through
    `UnitWriteClient`, be registered only when `enable_writes` is set, verify the CSRF token,
-   check the baseline digest, and snapshot before applying. Do not add a mutating route that
-   skips one of those, and do not put write methods on `UnitClient`.
+   check the baseline digest, snapshot before applying, record the outcome with `audit.record`,
+   and carry any banner it shows through `web/notices.py`, never the query string. Do not add a
+   mutating route that skips one of those, and do not put write methods on `UnitClient`.
 
 ## Development setup
 
 ```console
 $ python -m venv .venv && . .venv/bin/activate
-$ pip install -e '.[dev]'
+$ pip install --require-hashes -r requirements-dev.lock
+$ pip install --no-deps -e .
 $ pre-commit install && pre-commit install --hook-type pre-push
 $ pytest
 ```
 
 The hooks run formatting, linting and type checking on every commit, and the
 test suite on push.
+
+## Dependencies
+
+`pyproject.toml` states floors; `requirements.lock` (runtime, plus gunicorn for serving) and
+`requirements-dev.lock` pin exact versions with hashes. Regenerate both after changing a
+dependency, never picking up anything released in the last two weeks:
+
+```console
+$ uv pip compile pyproject.toml --extra serve --universal --python-version 3.11 \
+      --generate-hashes --exclude-newer "$(date -d '14 days ago' +%F)" -o requirements.lock
+$ uv pip compile pyproject.toml --extra serve --extra dev --universal --python-version 3.11 \
+      --generate-hashes --exclude-newer "$(date -d '14 days ago' +%F)" -o requirements-dev.lock
+```
+
+Bump the ruff and mypy pins in `.pre-commit-config.yaml` to the versions the dev lock resolved.
 
 ## Before opening a pull request
 

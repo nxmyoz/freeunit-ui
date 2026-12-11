@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from flask import Flask
 
+from . import audit
 from .extensions import (
     CLIENT_FACTORY_KEY,
     SETTINGS_KEY,
@@ -89,10 +90,18 @@ def _enable_writes(
     # Settings already refuses to construct with writes on and no usable key.
     app.secret_key = settings.secret_key
     app.config.update(
+        # The __Host- prefix makes the browser refuse the cookie unless it is
+        # Secure, host-only and Path=/, so a sibling subdomain cannot plant a
+        # session (and with it a CSRF token) here. Browsers reject the prefix
+        # without Secure, hence the plain name for loopback testing.
+        SESSION_COOKIE_NAME=(
+            "__Host-freeunit-ui" if settings.session_cookie_secure else "freeunit-ui"
+        ),
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Strict",
         SESSION_COOKIE_SECURE=settings.session_cookie_secure,
     )
+    audit.configure()
 
     def default_write_factory() -> UnitWriteClient:
         return UnitWriteClient.connect(settings.control, timeout=settings.timeout)

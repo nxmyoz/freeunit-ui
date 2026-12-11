@@ -14,15 +14,16 @@ directly usable outside this interface:
     curl -X PUT --data-binary @20260906T101500123456Z.json \
         --unix-socket /run/freeunit.sock http://localhost/config
 
-Who took it is kept in a small sibling ``.meta.json`` rather than wrapped around
-the document, which also means listing snapshots does not read every one of them
-in full.
+Who took it, why, and how the change it preceded ended are kept in a small
+sibling ``.meta.json`` rather than wrapped around the document, which also means
+listing snapshots does not read every one of them in full.
 """
 
 from __future__ import annotations
 
 import fcntl
 import json
+import logging
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -35,6 +36,8 @@ from typing import Any
 _STAMP = "%Y%m%dT%H%M%S%fZ"
 _SUFFIX = ".json"
 _META_SUFFIX = ".meta.json"
+
+_log = logging.getLogger(__name__)
 
 
 class SnapshotError(RuntimeError):
@@ -60,6 +63,9 @@ class Snapshot:
     taken_at: datetime
     author: str | None = None
     reason: str | None = None
+    #: How the change this snapshot preceded ended: ``applied``, ``rejected: ...``,
+    #: ``not stored``... ``None`` while it is in flight or for older snapshots.
+    outcome: str | None = None
 
     def load(self) -> Any:
         """Return the stored configuration document."""
@@ -109,7 +115,7 @@ class SnapshotStore:
             self._write_private(target, json.dumps(document, indent=2, ensure_ascii=False))
             self._write_private(
                 self._dir / f"{name}{_META_SUFFIX}",
-                json.dumps({"taken_at": taken_at.isoformat(), "author": author, "reason": reason}),
+                json.dumps(self._meta(taken_at, author, reason, None)),
             )
         except OSError as exc:
             msg = f"Cannot write a snapshot to {self._dir}: {exc}"
@@ -117,6 +123,39 @@ class SnapshotStore:
 
         self._prune()
         return Snapshot(name=name, path=target, taken_at=taken_at, author=author, reason=reason)
+
+    @staticmethod
+    def _meta(
+        taken_at: datetime, author: str | None, reason: str | None, outcome: str | None
+    ) -> dict[str, Any]:
+        return {
+            "taken_at": taken_at.isoformat(),
+            "author": author,
+            "reason": reason,
+            "outcome": outcome,
+        }
+
+    def record_outcome(self, name: str, outcome: str) -> None:
+        """Record how the change a snapshot preceded ended.
+
+        A snapshot taken before a change unitd then refused is otherwise
+        indistinguishable from one before a change that took effect, and both
+        count towards the retention limit.
+
+        Raises:
+            SnapshotError: The sidecar could not be rewritten.
+        """
+        snapshot = self.get(name)
+        meta = self._meta(snapshot.taken_at, snapshot.author, snapshot.reason, outcome)
+        final = self._dir / f"{name}{_META_SUFFIX}"
+        staging = self._dir / f".{name}{_META_SUFFIX}.tmp"
+        try:
+            staging.unlink(missing_ok=True)
+            self._write_private(staging, json.dumps(meta))
+            os.replace(staging, final)
+        except OSError as exc:
+            msg = f"Cannot record the outcome for snapshot {name}: {exc}"
+            raise SnapshotError(msg) from exc
 
     @contextmanager
     def lock(self) -> Iterator[None]:
@@ -138,7 +177,11 @@ class SnapshotStore:
             msg = f"Cannot create {self._dir} for the snapshot lock: {exc}"
             raise SnapshotError(msg) from exc
 
-        fd = os.open(self._dir / ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fd = os.open(self._dir / ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+        except OSError as exc:
+            msg = f"Cannot open the snapshot lock in {self._dir}: {exc}"
+            raise SnapshotError(msg) from exc
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
@@ -178,26 +221,30 @@ class SnapshotStore:
                 taken_at = datetime.strptime(name, _STAMP).replace(tzinfo=UTC)
             except ValueError:
                 continue  # not one of ours
-            author, reason = self._metadata(name)
+            author, reason, outcome = self._metadata(name)
             found.append(
-                Snapshot(name=name, path=entry, taken_at=taken_at, author=author, reason=reason)
+                Snapshot(
+                    name=name,
+                    path=entry,
+                    taken_at=taken_at,
+                    author=author,
+                    reason=reason,
+                    outcome=outcome,
+                )
             )
         return sorted(found, key=lambda snap: snap.taken_at, reverse=True)
 
-    def _metadata(self, name: str) -> tuple[str | None, str | None]:
-        """Read the recorded author and reason, tolerating a missing or damaged sidecar."""
+    def _metadata(self, name: str) -> tuple[str | None, str | None, str | None]:
+        """Read author, reason and outcome, tolerating a missing or damaged sidecar."""
         try:
             meta = json.loads((self._dir / f"{name}{_META_SUFFIX}").read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return None, None
+            return None, None, None
         if not isinstance(meta, dict):
-            return None, None
-        author = meta.get("author")
-        reason = meta.get("reason")
-        return (
-            author if isinstance(author, str) else None,
-            reason if isinstance(reason, str) else None,
-        )
+            return None, None, None
+        values = (meta.get("author"), meta.get("reason"), meta.get("outcome"))
+        author, reason, outcome = (value if isinstance(value, str) else None for value in values)
+        return author, reason, outcome
 
     def get(self, name: str) -> Snapshot:
         """Return one snapshot by name.
@@ -214,7 +261,15 @@ class SnapshotStore:
         raise SnapshotNotFoundError(msg)
 
     def _prune(self) -> None:
-        """Delete the oldest snapshots beyond the retention limit."""
+        """Delete the oldest snapshots beyond the retention limit.
+
+        A failure here is logged, not raised: the snapshot that matters - the
+        one just written - is safe, and refusing the change because an old one
+        could not be deleted would trade a full directory for an outage.
+        """
         for stale in self.list()[self._keep :]:
-            stale.path.unlink(missing_ok=True)
-            (self._dir / f"{stale.name}{_META_SUFFIX}").unlink(missing_ok=True)
+            try:
+                stale.path.unlink(missing_ok=True)
+                (self._dir / f"{stale.name}{_META_SUFFIX}").unlink(missing_ok=True)
+            except OSError as exc:
+                _log.warning("cannot prune snapshot %s: %s", stale.name, exc)

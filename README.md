@@ -25,13 +25,16 @@ certificates and applications exist.
 Consequently:
 
 - **This interface authenticates nobody.** Put it behind something that does: a reverse proxy
-  with client certificates, OIDC, or an SSO forward-auth endpoint. It can read the identity that
-  proxy asserts, show it, record it against configuration changes, and refuse requests that
-  arrive without one, but the proxy is what decides who gets in.
-- **It binds to `127.0.0.1` by default.** Do not expose it directly to a network.
-- Since FreeUnit 1.36.0 the UNIX control socket only accepts peers whose effective UID is root or
-  the user unitd runs as, so this process must run as one of them. A compromise of this interface
-  is therefore a compromise of unitd. Treat it as privileged software.
+  with client certificates, OIDC, or an SSO forward-auth endpoint. It reads the identity that
+  proxy asserts - only after checking a shared secret only the proxy knows - shows it, records it
+  against every change, and refuses requests without one, but the proxy decides who gets in.
+- **It binds to `127.0.0.1` by default.** Do not expose it directly to a network. The built-in
+  server refuses writes on anything but loopback.
+- **Use a UNIX control socket.** unitd checks peer credentials only there: root, its own user, and
+  since FreeUnit 1.37.0 `--control-user`/`--control-group`. A TCP control address (say
+  `127.0.0.1:8100`) lets every local process reconfigure FreeUnit, so writes refuse it unless
+  explicitly allowed, and the overview says so.
+- A compromise of this interface is a compromise of unitd. Treat it as privileged software.
 
 Read-only is the default for that reason: with writes off, the mutating routes are never
 registered, and the read path is built on a client class that has no write method on it at all.
@@ -41,7 +44,8 @@ registered, and the read path is built on a client class that has no write metho
 - Python 3.11 or newer
 - FreeUnit or NGINX Unit with a reachable control socket
 - FreeUnit 1.36.1 or newer for JSON Pointer error locations (older releases work, with less
-  precise error reporting)
+  precise error reporting); 1.37.0 or newer to replace a certificate bundle in place and to tell
+  "applied but not stored" apart from a rejection. The bundled specification is from 1.37.3.
 
 ## Quick start
 
@@ -49,7 +53,7 @@ Not published to a package index yet, so build it from a checkout:
 
 ```console
 $ python -m venv .venv && . .venv/bin/activate
-$ pip install -e .
+$ pip install --require-hashes -r requirements.lock && pip install --no-deps -e .
 $ FREEUNIT_UI_CONTROL=/run/freeunit.sock freeunit-ui
 ```
 
@@ -65,7 +69,7 @@ $ python tools/demo.py --writes --user alice@example.org
 
 That runs the interface against a fake control API with realistic data (an application in each of
 three languages, a certificate expiring soon, one already expired) on the same
-<http://127.0.0.1:8099/>.
+<http://127.0.0.1:8099/>, playing the authenticating proxy itself so writes can be tried.
 
 ## Two ways to configure
 
@@ -82,7 +86,9 @@ that gains fields every release will eventually outrun any form built purely fro
 that replace the document lose what they don't recognise, sooner or later.
 
 A blank field removes an optional member; a required one is never removed, so the form cannot
-produce a document it already knows is invalid.
+produce a document it already knows is invalid. A value the form only knows by its first word -
+an application's `"type": "python 3.14"` against the specification's `python` - is kept exactly as
+stored, never widened to "whichever Python is newest".
 
 <br clear="right">
 
@@ -98,45 +104,67 @@ permitted set, members of the wrong type, and names the specification doesn't re
 reported at a JSON Pointer the way unitd reports its own errors. A typo like `modul` shows up
 twice, as a missing `module` and an unrecognised `modul`, which is exactly the signal you want.
 
+Some things are behaviour rather than shape, and are checked too: since FreeUnit 1.37.3 a
+`rewrite` that does not start with `/` answers every request with 500, and one starting with a
+client-chosen variable is flagged; variables in `pass` and `rewrite` get a note on how 1.37.3
+treats them.
+
 Findings **warn and ask**, never refuse: an *Apply anyway* button, and a *Check* button to look
-before applying. It is guidance, not a gate. unitd doesn't serve its own specification, so this
-copy is pinned to one release and will drift from your server; nothing here can block an apply,
-and unrecognised members are reported rather than removed.
+before applying (notes show only there). It is guidance, not a gate. unitd doesn't serve its own
+specification, so this copy is pinned to one release and will drift from your server - the
+overview shows both versions and flags a mismatch; nothing here can block an apply, and
+unrecognised members are reported rather than removed.
 
 ## Beyond the configuration
 
 ![References page listing what listeners and routes point at, and a certificate nothing refers to](docs/images/references.png)
 
-**References** shows what listeners and routes point at and whether it resolves: the class of
-mistake a schema can't catch, since it lives in the document rather than its shape. Destinations
-built from request-time variables are reported as decided-per-request rather than broken.
+**The overview watches the server itself.** If unitd is running its built-in empty configuration -
+which is also what it does when it rejects the saved one at start-up, for example after a language
+module was removed - or one far smaller than the newest snapshot, it says so, offers that snapshot
+back, and every editor asks before writing over it: the next change would replace the saved file,
+the only copy left. Applications whose language module is not loaded are named.
 
-**Snapshots**, taken automatically before every change, can be compared against the running
-configuration or against each other, so a change is readable, not merely reversible.
+**References** shows what listeners and routes point at and whether it resolves: the class of
+mistake a schema can't catch, since it lives in the document rather than its shape. Application
+targets, upstreams and percent-encoded names are resolved the way unitd resolves them;
+destinations built from request-time variables are reported as decided-per-request.
+
+**Snapshots**, taken automatically before every change, record how that change ended and can be
+compared against the running configuration or against each other, so a change is readable, not
+merely reversible. Application environment values - where credentials live - are hidden when
+browsing and in comparisons.
 
 **Applications** can be restarted from the overview. Not a configuration change: nothing is
 stored, no snapshot is taken.
 
-**Certificate bundles** upload by file or paste, replacing an existing bundle under the same name;
-listeners referring to it pick up the new certificate with no configuration change at all. Key
-material is never written to a snapshot and never echoed back into a form.
+**Certificate bundles** upload by file or paste. Replacing an existing one (FreeUnit 1.37.0 and
+newer) needs an explicit confirmation that shows its fingerprint and the listeners using it, since
+FreeUnit never hands a stored key back. Key material is never written to a snapshot and never
+echoed back into a form.
 
 ## Enabling configuration editing
 
-```console
-$ export FREEUNIT_UI_ENABLE_WRITES=true
-$ export FREEUNIT_UI_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
-```
+Writes need every gate that makes them defensible, and the interface refuses to start otherwise:
 
-The interface refuses to start with writes enabled and no key, rather than generating one. A
-generated key would appear to work and then silently break CSRF protection across workers and
-restarts.
+- `FREEUNIT_UI_REQUIRE_AUTH=true` with `FREEUNIT_UI_AUTH_HEADER`: an authenticating proxy;
+- `FREEUNIT_UI_PROXY_SECRET` (or `_FILE`): the secret that proxy adds, so nothing else that can
+  reach the socket can claim to be an operator;
+- `FREEUNIT_UI_SECRET_KEY` (or `_FILE`): a stable signing key. A generated one would appear to work
+  and then silently break CSRF protection across workers and restarts;
+- a UNIX control socket, unless `FREEUNIT_UI_ALLOW_TCP_CONTROL=true` says otherwise.
+
+```console
+$ python -c 'import secrets; print(secrets.token_urlsafe(48))'   # once per secret
+```
 
 With writes on, every change goes through the same sequence: the CSRF token is checked; the
 subtree is re-read and compared against what the form was built from, since the control API offers
 no `ETag` and two operators could otherwise silently overwrite each other; the whole configuration
-is snapshotted, because the API has no undo; then the change is applied, with the error page
-showing unitd's own JSON Pointer and typo suggestion if it refuses.
+is snapshotted, because the API has no undo; then the change is applied. If unitd refuses, the form
+comes back with your edit and unitd's own JSON Pointer and typo suggestion; if it applied the change
+but could not store it, you are told it will not survive a restart. Every attempt is logged as one
+JSON line - who, what, how it ended, and the document's SHA-256, never its content.
 
 ## Configuration
 
@@ -145,6 +173,7 @@ Every setting is an environment variable prefixed `FREEUNIT_UI_`.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `FREEUNIT_UI_CONTROL` | `/run/freeunit.sock` | Control socket path, or an `http://` URL for a TCP control socket |
+| `FREEUNIT_UI_ALLOW_TCP_CONTROL` | `false` | Permit writes over a TCP control endpoint, where unitd checks nobody |
 | `FREEUNIT_UI_HOST` | `127.0.0.1` | Development server bind address |
 | `FREEUNIT_UI_PORT` | `8099` | Development server port |
 | `FREEUNIT_UI_TIMEOUT` | `10.0` | Control API request timeout, seconds |
@@ -153,31 +182,38 @@ Every setting is an environment variable prefixed `FREEUNIT_UI_`.
 | `FREEUNIT_UI_MAX_UPLOAD_BYTES` | `1048576` | Largest request body accepted, certificate uploads included |
 | `FREEUNIT_UI_AUTH_HEADER` | — | Header the proxy sets with the operator's identity, e.g. `X-Forwarded-User` |
 | `FREEUNIT_UI_REQUIRE_AUTH` | `false` | Refuse requests arriving without that identity |
+| `FREEUNIT_UI_ALLOWED_USERS` | — | Comma-separated identities allowed in; empty allows anyone the proxy authenticated |
+| `FREEUNIT_UI_PROXY_SECRET` | — | Secret the proxy sends; checked before the identity is read. Required for writes |
+| `FREEUNIT_UI_PROXY_SECRET_FILE` | — | Read the proxy secret from this file instead |
+| `FREEUNIT_UI_PROXY_SECRET_HEADER` | `X-FreeUnit-UI-Proxy-Secret` | Header carrying it |
 | `FREEUNIT_UI_ENABLE_WRITES` | `false` | Allow configuration changes; read "Read this before you install it" first |
 | `FREEUNIT_UI_SECRET_KEY` | — | Session signing key, required when writes are enabled |
+| `FREEUNIT_UI_SECRET_KEY_FILE` | — | Read the signing key from this file instead |
 | `FREEUNIT_UI_SESSION_COOKIE_SECURE` | `true` | Mark the session cookie Secure; turn off only for plain-HTTP loopback testing |
 | `FREEUNIT_UI_SNAPSHOT_DIR` | `/var/lib/freeunit-ui/snapshots` | Where configuration is saved before each change |
 | `FREEUNIT_UI_SNAPSHOT_KEEP` | `50` | Snapshots retained before pruning |
+| `FREEUNIT_UI_SHRINK_ALARM_RATIO` | `0.25` | Warn when the running configuration is smaller than this fraction of the newest snapshot |
 
 Distributions differ on the socket path: a Gentoo overlay package for FreeUnit might use
 `/run/freeunit.sock`, while upstream packages commonly use `/var/run/control.unit.sock`.
 
 ## Deploying
 
-The supported shape is FreeUnit serving this interface on a UNIX socket, with nginx in front doing
-the authentication:
+The recommended shape runs the interface under its own service, on a UNIX socket, with nginx in
+front doing the authentication:
 
 ```mermaid
 flowchart LR
     A["browser"] -- mTLS --> B["nginx"]
-    B -- unix socket --> C["freeunit-ui (run by FreeUnit)"]
-    C -- control socket --> D["unitd"]
+    B -- "unix socket + proxy secret" --> C["freeunit-ui (gunicorn)"]
+    C -- "unix control socket" --> D["unitd"]
 ```
 
-Working configuration for both sides is in [`deploy/`](deploy/), and
-[docs/deployment.md](docs/deployment.md) walks through it, including why the listener is a UNIX
-socket rather than a port, and the failure mode of letting the server host the interface that
-configures it.
+Working configuration is in [`deploy/`](deploy/) - nginx, an OpenRC service, and the alternative of
+letting FreeUnit host it - and [docs/deployment.md](docs/deployment.md) walks through it, including
+why the control API must be a UNIX socket, why the application socket alone is not a sufficient
+barrier, and why an interface hosted by the server it configures is gone exactly when unitd has
+dropped its configuration.
 
 ## Scope
 

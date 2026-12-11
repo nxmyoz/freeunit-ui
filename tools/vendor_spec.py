@@ -5,7 +5,13 @@ unitd does not serve its own specification, so a copy is bundled and will drift
 from whatever server it is pointed at. That is why everything built on it is
 advisory: see freeunit_ui/schema/__init__.py.
 
-    python tools/vendor_spec.py 1.36.1
+    python tools/vendor_spec.py 1.37.3
+    python tools/vendor_spec.py 1.37.3 --source /var/cache/distfiles/freeunit-1.37.3.tar.gz
+    python tools/vendor_spec.py 1.37.3 --source ./freeunit-1.37.3
+
+``--source`` takes a release tarball or an unpacked source tree already on
+disk - for example the distfile a package manager verified - instead of
+downloading from GitHub.
 
 Converts to JSON so the package needs no YAML dependency at runtime.
 """
@@ -27,7 +33,12 @@ TARGET = Path(__file__).resolve().parent.parent / "src" / "freeunit_ui" / "schem
 def main() -> int:
     """Download a release, extract its spec, and write it as JSON."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("version", help="FreeUnit release, e.g. 1.36.1")
+    parser.add_argument("version", help="FreeUnit release, e.g. 1.37.3")
+    parser.add_argument(
+        "--source",
+        type=Path,
+        help="release tarball or unpacked source tree to read instead of downloading",
+    )
     args = parser.parse_args()
 
     try:
@@ -36,20 +47,32 @@ def main() -> int:
         print("This script needs PyYAML: pip install pyyaml", file=sys.stderr)
         return 1
 
-    url = SOURCE.format(version=args.version)
-    print(f"fetching {url}")
-    with tempfile.TemporaryDirectory() as tmp:
-        archive = Path(tmp) / "src.tar.gz"
-        with urllib.request.urlopen(url) as response, archive.open("wb") as handle:  # noqa: S310
-            handle.write(response.read())
-
-        member = f"freeunit-{args.version}/docs/unit-openapi.yaml"
-        with tarfile.open(archive) as tar:
-            extracted = tar.extractfile(member)
-            if extracted is None:
-                print(f"{member} not found in the release", file=sys.stderr)
-                return 1
-            spec = yaml.safe_load(extracted.read())
+    member = f"freeunit-{args.version}/docs/unit-openapi.yaml"
+    if args.source is not None and args.source.is_dir():
+        candidates = [args.source / "docs" / "unit-openapi.yaml", args.source / member]
+        found = next((c for c in candidates if c.is_file()), None)
+        if found is None:
+            print(f"no docs/unit-openapi.yaml under {args.source}", file=sys.stderr)
+            return 1
+        spec = yaml.safe_load(found.read_bytes())
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = args.source
+            if archive is None:
+                url = SOURCE.format(version=args.version)
+                print(f"fetching {url}")
+                archive = Path(tmp) / "src.tar.gz"
+                with urllib.request.urlopen(url) as response, archive.open("wb") as handle:  # noqa: S310
+                    handle.write(response.read())
+            with tarfile.open(archive) as tar:
+                try:
+                    extracted = tar.extractfile(member)
+                except KeyError:
+                    extracted = None
+                if extracted is None:
+                    print(f"{member} not found in the release", file=sys.stderr)
+                    return 1
+                spec = yaml.safe_load(extracted.read())
 
     TARGET.mkdir(parents=True, exist_ok=True)
     (TARGET / "unit-openapi.json").write_text(

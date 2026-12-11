@@ -3,10 +3,28 @@
 {% block title %}Store a certificate{% endblock %}
 {% block content %}
 <h1>Store a certificate bundle</h1>
-<p class="detail">Uploading under an existing name replaces that bundle. Listeners referring to it
-pick up the new certificate without a configuration change.</p>
+<p class="detail">On FreeUnit 1.37.0 and newer, storing under an existing name replaces that bundle in
+place, and listeners referring to it pick up the new certificate without a configuration change.
+Older releases refuse a name that is already taken.</p>
 
 {% if error %}<p class="detail bad-box" role="alert">{{ error }}</p>{% endif %}
+
+{% if existing is defined and existing %}
+{% set leaf = existing.leaf %}
+<section class="alarm" role="alert">
+  <h2>A bundle named <code>{{ name }}</code> exists</h2>
+  <p>Storing this replaces it. FreeUnit never hands a stored private key back, so the current one
+  cannot be restored from here afterwards &mdash; keep a copy of its files if you may need them.</p>
+  <dl class="facts">
+    <dt>Common name</dt><dd>{{ leaf.subject.common_name if leaf and leaf.subject.common_name else '—' }}</dd>
+    <dt>Issuer</dt><dd>{{ leaf.issuer.common_name if leaf and leaf.issuer.common_name else '—' }}</dd>
+    <dt>Expires</dt><dd>{{ leaf.validity.until if leaf and leaf.validity.until else '—' }}</dd>
+    <dt>SHA-256</dt><dd><code>{{ existing.fingerprint or 'not reported by this FreeUnit' }}</code></dd>
+    <dt>Used by</dt><dd>{% if users %}{% for u in users %}<code>{{ u }}</code>{% if not loop.last %}, {% endif %}{% endfor %}{% else %}nothing in the configuration{% endif %}</dd>
+  </dl>
+  <p class="hint">Choose the file again below, tick the box, and store.</p>
+</section>
+{% endif %}
 
 <form method="post" enctype="multipart/form-data" action="{{ url_for('writes.certificate_upload') }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -23,6 +41,13 @@ pick up the new certificate without a configuration change.</p>
   <label for="pasted">…or paste it</label>
   <textarea id="pasted" name="pasted" rows="10" spellcheck="false"
             placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+
+  {% if existing is defined and existing %}
+  <p class="confirm">
+    <input type="checkbox" id="replace" name="replace" value="{{ name }}" required>
+    <label for="replace">Replace the bundle named <code>{{ name }}</code></label>
+  </p>
+  {% endif %}
 
   <div class="actions">
     <button type="submit">Store</button>

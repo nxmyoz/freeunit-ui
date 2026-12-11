@@ -3,7 +3,46 @@
 {% block title %}Overview{% endblock %}
 {% block content %}
 <h1>Overview</h1>
+<p class="versions">FreeUnit {{ server_version or '(version not reported)' }} &middot; bundled specification {{ spec_version }}
+{%- if server_version and server_version != spec_version %} <span class="tag">differs</span> <span class="hint">Member descriptions and checks may not match this server.</span>{% endif %}</p>
 {% if restarted %}<p class="applied" role="status">Restarted <code>{{ restarted }}</code>.</p>{% endif %}
+
+{% if control_is_tcp %}
+<section class="alarm" role="alert">
+  <h2>The control API is on TCP</h2>
+  <p>unitd checks peer credentials only on a UNIX socket. Over TCP, every process on this host can
+  reconfigure FreeUnit &mdash; which means running anything as any user. Move the control API to a
+  UNIX socket (<code>NXT_CONTROL="unix:/run/freeunit.sock"</code>) and point this interface at it.</p>
+</section>
+{% endif %}
+
+{% if alarm %}
+<section class="alarm" role="alert">
+  <h2>{% if alarm.empty_default %}FreeUnit may have dropped its configuration{% else %}The configuration shrank{% endif %}</h2>
+  <p>{{ alarm.reason }}</p>
+  <p class="hint">Before changing anything, copy <code>/var/lib/freeunit/conf.json</code> somewhere safe and
+  compare it with what is running: the next change through any client replaces that file.</p>
+  {% if writes_enabled and newest %}
+  <form method="post" action="{{ url_for('writes.restore', name=newest.name) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Restore the newest snapshot, {{ newest.taken_at.strftime('%Y-%m-%d %H:%M UTC') }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if missing %}
+<section class="alarm" role="alert">
+  <h2>Applications without a language module</h2>
+  <ul>
+    {% for name, type in missing %}
+    <li><code>{{ name }}</code> needs <code>{{ type }}</code>, and no loaded module provides it.</li>
+    {% endfor %}
+  </ul>
+  <p class="hint">unitd cannot run these. At its next start it also rejects the saved configuration that
+  contains them, and runs an empty one instead. Install the module, or change the application's type.</p>
+</section>
+{% endif %}
 
 <h2 id="conn-heading">Connections</h2>
 <ul class="cards" aria-labelledby="conn-heading">
@@ -52,6 +91,22 @@
 </div>
 {% else %}
 <p class="empty">No applications are configured.</p>
+{% endif %}
+
+{% if status.modules %}
+<h2>Language modules</h2>
+<div class="scroller">
+<table>
+  <thead><tr><th scope="col">Module</th><th scope="col">Version</th><th scope="col">Library</th></tr></thead>
+  <tbody>
+  {% for name, modules in status.modules | dictsort %}
+    {% for module in modules %}
+    <tr><th scope="row">{{ name }}</th><td>{{ module.version }}</td><td><code>{{ module.lib }}</code></td></tr>
+    {% endfor %}
+  {% endfor %}
+  </tbody>
+</table>
+</div>
 {% endif %}
 
 <h2>Certificates expiring within {{ warning_days }} days</h2>

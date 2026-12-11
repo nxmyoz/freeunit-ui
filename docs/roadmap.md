@@ -8,23 +8,33 @@ Ordered by increasing blast radius. Nothing here is committed to a date.
 - 0.2: opt-in configuration editing, with snapshots, conflict detection and CSRF protection.
 - 0.3: configuration guidance from the bundled specification, scaffolds for new objects, and
   advisory checks before applying.
-- 0.4: a change reason, verification after applying, one-click undo, and a guided editing mode
-  that merges rather than replaces.
-
-## Next: making the read-only view more useful
-
-- Search and filter across the configuration tree
-- Diff between the running configuration and a saved snapshot
-- Surface access log configuration and per-listener TLS settings more legibly
+- 0.4: a change reason, verification after applying, one-click undo, a guided editing mode that
+  merges rather than replaces, snapshot diffs, references, restart and certificate upload.
+- 0.5: hardening after an audit against FreeUnit 1.37.3 - proxy secret and allow-list, writes
+  gated on every safeguard, dropped-configuration and missing-module detection, an audit log,
+  session-carried banners, the 1.37.3 specification and its runtime semantics.
 
 ## Next, on the write path
 
-The rails that shipped cover snapshots, conflict detection and CSRF. Still missing:
+The rails that shipped cover snapshots, conflict detection, CSRF, the proxy secret, a
+dropped-configuration alarm and an audit log. Still missing:
 
-1. **Automatic rollback.** A change that unitd accepts but that breaks the service is not undone
-   automatically; the snapshot has to be restored by hand.
-2. **Structured editing for nested shapes.** The guided form covers scalar members. Objects and
-   arrays — `processes`, `isolation`, route steps — still mean dropping to JSON.
+1. **Automatic rollback, with a health probe.** A change that unitd accepts but that breaks the
+   service is not undone automatically. Rolling back blindly could undo a correct change during an
+   unrelated outage, so this needs a probe the operator defines, not a timer.
+2. **Fewer dependencies.** pydantic and httpx could give way to dataclasses and a small
+   `http.client` subclass for the UNIX socket, leaving only Flask's dependency set for a
+   root-equivalent service.
+3. **An overlay ebuild** using the system's dev-python packages, so updates and security notices
+   arrive through the package manager rather than a lock file.
+
+## Next: making the read-only view more useful
+
+- Model the remaining 1.37 status fields (`access_log.lost`, detached and unaccounted processes)
+- Surface access log configuration and per-listener TLS settings more legibly
+- Browse arrays (route steps) like objects
+- Search and filter across the configuration tree
+- Structured editing for nested shapes - `processes`, `isolation`, route steps
 
 Read-only remains the default and the documented safe deployment.
 

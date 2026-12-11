@@ -4,11 +4,14 @@
 
 ```
 freeunit_ui/
-  settings.py      environment-driven configuration
+  settings.py      environment-driven configuration, and the gates writes require
   extensions.py    the app/web seam: client factory and settings accessors
   security.py      response hardening
   app.py           application factory
   wsgi.py          the freeunit_ui.wsgi:application entry point
+  audit.py         one JSON line per write attempt, on the freeunit_ui.audit logger
+  health.py        a configuration unitd fell back to, and missing language modules
+  redact.py        hiding application environment values on read pages
   unit/            control API client - knows nothing about Flask
     transport.py   builds an httpx client for a socket path or URL
     client.py      read-only and write request methods, and error mapping
@@ -21,14 +24,15 @@ freeunit_ui/
   snapshots.py     configuration snapshots, the undo the control API lacks
   diff.py          structural comparison of two configuration documents
   references.py    what the configuration points at, and whether it is there
-  pointers.py      RFC 6901 JSON Pointer construction
+  pointers.py      RFC 6901 JSON Pointer construction and parsing
   web/             HTTP layer - knows nothing about sockets
     views.py       read endpoints
     writes.py      mutating endpoints, registered only when writes are enabled
     forms.py       the guided editor, merging typed input back into the document
-    auth.py        identity taken from the authenticating reverse proxy
+    auth.py        proxy secret, identity and allow-list from the reverse proxy
     csrf.py        token issue and validation for the write forms
-    paths.py       validation of user supplied config paths
+    notices.py     one-shot banners carried in the session, never the URL
+    paths.py       config paths in URLs: escaping and validation
     templates/, static/
 ```
 
@@ -50,7 +54,8 @@ real UNIX socket, because a mock transport cannot prove the socket transport wor
 `/status` and `/certificates` have small, stable shapes, so they are pydantic models. Unknown
 fields are ignored rather than rejected, so a newer FreeUnit release that adds a member does not
 break an older interface; `Status.telemetry` being optional is exactly this case, as 1.36.1 added
-it.
+it. `Status.modules` is normalised on the way in, because unitd reports one module of a language as
+an object and several as an array.
 
 `/config` is **not** modelled. It is large, user defined, and changes every release. It is carried
 as opaque JSON and rendered generically. The configuration tree is browsed by addressing members
@@ -63,6 +68,37 @@ Control API failures become exceptions, and Flask error handlers turn those into
 FreeUnit 1.36.1 a rejected configuration carries an RFC 6901 JSON Pointer in `location.path` and
 sometimes a `suggestion` for a near-miss member name; `UnitAPIError` keeps both, and the error
 page shows them. Older servers simply omit them and the page degrades to the message alone.
+
+Two answers are not what they look like, and are kept apart:
+
+- **"Failed to store the configuration."** (a 500, since FreeUnit 1.37.0) means the change is
+  *running* but not on disk; a restart of unitd reverts it. `UnitAPIError.not_persisted` marks
+  it, and the interface reports "applied, not saved" rather than "rejected".
+- **No answer after the request left** (`UnitOutcomeUnknownError`, a subclass of the connection
+  error) means unitd may or may not have applied it. It is not called "unreachable", so nobody
+  retries a change that already happened.
+
+A change unitd refuses comes back in the form it was made in, with unitd's message, rather than
+on a generic error page that loses the edit.
+
+## The state of the server
+
+`health.py` answers a question no single request does: is unitd running the configuration the
+operator thinks it is? When the saved configuration is invalid at start-up - a missing language
+module is enough - unitd runs its built-in empty default, and the file on disk survives only until
+the next successful change replaces it. So a running configuration equal to that default, or far
+smaller than the newest snapshot, is an alarm on the overview and on every editor, and applying
+over it needs a second confirmation. Applications whose `type` no loaded module provides are named,
+using unitd's own matching rules (`python 3.14` and `python3.14` alike, a version prefix matched
+at a part boundary).
+
+## Audit trail
+
+Every write attempt - applied, rejected, conflicting, or of unknown outcome - is one JSON line on
+the `freeunit_ui.audit` logger: who (as the proxy asserted), from where, what, the snapshot taken
+before it, and the SHA-256 of the document, never the document itself. Snapshots record the same
+outcome in their `.meta.json`, but snapshots are pruned; the log is wherever the host sends standard
+error, which this interface cannot rewrite.
 
 ## Why writes are a separate client class
 
@@ -115,7 +151,29 @@ is not going away.
 
 Two consequences fall out of that. A blank field removes an optional member but never a required
 one, so the form cannot construct a document it knows to be invalid. An untouched round trip is a
-no-op, which the tests assert directly since it's the property the whole design rests on.
+no-op, which the tests assert directly since it's the property the whole design rests on - and
+they build the submission from the rendered HTML, the way a browser does, because 0.4's test
+submitted the stored value and so missed that the form itself rewrote `"python 3.14"` to `"python"`.
+
+Enum members are where that went wrong: the specification lists bare names (`python`), while
+applications store a versioned value, and unitd reads an unversioned type as "the newest version
+installed". The form now offers the stored value as it is, offers a value the specification does
+not list at all rather than silently selecting "not set", and the merge keeps a versioned value
+when the bare name comes back.
+
+## Paths in URLs
+
+A member name may contain `/` - every `unix:` listener does. The interface's URL for a member is
+its JSON Pointer without the leading slash (`~1` for `/`, `~0` for `~`), so such names can be
+browsed and edited, and a pointer from a finding or a reference is a link as it stands. Towards
+unitd each segment is percent-encoded on its own, which FreeUnit decodes within the segment.
+
+## Secrets on read pages
+
+Values under `applications/*/environment` are shown as `<hidden>` when browsing and in diffs: that
+is where credentials end up, this interface's own signing key included if configured that way. The
+JSON editor still shows them, because writing back a redacted value would destroy the real one, and
+snapshots keep them, because a snapshot that cannot be restored is not one.
 
 ## URL namespaces
 

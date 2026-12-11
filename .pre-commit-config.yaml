@@ -5,8 +5,10 @@
 default_install_hook_types: [pre-commit, pre-push]
 
 repos:
+  # Pins are bumped deliberately, never to anything released in the last two
+  # weeks. ruff and mypy track the versions in requirements-dev.lock.
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v5.0.0
+    rev: v6.0.0
     hooks:
       - id: check-added-large-files
       - id: check-merge-conflict
@@ -20,14 +22,14 @@ repos:
       - id: detect-private-key
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.14.0
+    rev: v0.17.6
     hooks:
       - id: ruff-check
         args: [--fix]
       - id: ruff-format
 
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.18.2
+    rev: v2.4.1
     hooks:
       - id: mypy
         additional_dependencies: [flask, httpx, pydantic, pydantic-settings, pytest]

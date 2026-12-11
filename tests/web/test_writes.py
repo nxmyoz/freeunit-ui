@@ -16,7 +16,7 @@ from freeunit_ui.settings import ConfigurationError, Settings
 from freeunit_ui.unit import UnitWriteClient
 from freeunit_ui.web.writes import baseline_digest
 from tests.conftest import CONFIG_PAYLOAD, DEFAULT_ROUTES
-from tests.web.conftest import SECRET, Recorder, token_from
+from tests.web.conftest import Recorder, as_proxy, token_from, write_settings
 
 # --- gating ---------------------------------------------------------------
 
@@ -172,12 +172,7 @@ def test_api_rejection_surfaces_the_json_pointer(tmp_path: Path) -> None:
         return httpx.Response(200, json=DEFAULT_ROUTES.get(request.url.path, {}))
 
     app = create_app(
-        Settings(
-            enable_writes=True,
-            secret_key=SECRET,
-            snapshot_dir=tmp_path / "s",
-            session_cookie_secure=False,
-        ),
+        write_settings(tmp_path / "s"),
         client_factory=lambda: UnitWriteClient(
             httpx.Client(transport=httpx.MockTransport(handler), base_url="http://u")
         ),
@@ -185,7 +180,8 @@ def test_api_rejection_surfaces_the_json_pointer(tmp_path: Path) -> None:
             httpx.Client(transport=httpx.MockTransport(handler), base_url="http://u")
         ),
     )
-    with app.test_client() as client:
+    with app.test_client() as raw_client:
+        client = as_proxy(raw_client)
         token = token_from(client, "/edit/")
         response = client.post(
             "/edit/",
@@ -209,12 +205,7 @@ def test_a_snapshot_storage_failure_is_a_500_not_a_404(tmp_path: Path) -> None:
     blocker.write_text("occupying the path the snapshot directory needs")
 
     app = create_app(
-        Settings(
-            enable_writes=True,
-            secret_key=SECRET,
-            snapshot_dir=blocker / "snaps",
-            session_cookie_secure=False,
-        ),
+        write_settings(blocker / "snaps"),
         client_factory=lambda: UnitWriteClient(
             httpx.Client(
                 transport=httpx.MockTransport(Recorder(DEFAULT_ROUTES)), base_url="http://u"
@@ -226,7 +217,8 @@ def test_a_snapshot_storage_failure_is_a_500_not_a_404(tmp_path: Path) -> None:
             )
         ),
     )
-    with app.test_client() as client:
+    with app.test_client() as raw_client:
+        client = as_proxy(raw_client)
         token = token_from(client, "/edit/")
         response = client.post(
             "/edit/",
@@ -472,23 +464,34 @@ def test_snapshots_page_shows_the_reason(writer: FlaskClient, write_app: Flask) 
     assert "a good reason" in writer.get("/snapshots").get_data(as_text=True)
 
 
-def test_applying_redirects_with_an_undo_pointer(writer: FlaskClient) -> None:
+def test_applying_lands_on_an_undo_banner(writer: FlaskClient, write_app: Flask) -> None:
     response = _apply(writer, "applications/undoable", '{"type": "python 3", "module": "m"}')
     assert response.status_code == 302
-    assert "undo=" in response.headers["Location"]
-    assert "outcome=applied" in response.headers["Location"]
-
-
-def test_the_undo_banner_offers_a_restore(writer: FlaskClient, write_app: Flask) -> None:
-    snapshot = write_app.extensions["freeunit_ui.snapshots"].save({"listeners": {}})
-    body = writer.get(f"/config?undo={snapshot.name}&outcome=applied").get_data(as_text=True)
+    # The redirect carries nothing an attacker could forge: the banner comes
+    # from the session.
+    assert "?" not in response.headers["Location"]
+    assert response.headers["Location"].endswith("/config/applications/undoable")
+    body = writer.get(response.headers["Location"]).get_data(as_text=True)
+    snapshot = write_app.extensions["freeunit_ui.snapshots"].list()[0]
     assert "Applied." in body
     assert f"/snapshots/{snapshot.name}/restore" in body
+    # One-shot: a reload does not offer it again.
+    assert "Applied." not in writer.get(response.headers["Location"]).get_data(as_text=True)
 
 
-def test_a_bogus_undo_name_shows_no_banner(writer: FlaskClient) -> None:
-    body = writer.get("/config?undo=../../etc/passwd&outcome=applied").get_data(as_text=True)
+def test_a_crafted_undo_link_shows_no_banner(writer: FlaskClient, write_app: Flask) -> None:
+    # S3 of the 0.4 audit: ?undo=<old snapshot> used to render "Applied. Undo",
+    # one click from replacing the whole configuration with that snapshot.
+    snapshot = write_app.extensions["freeunit_ui.snapshots"].save({"listeners": {}})
+    body = writer.get(f"/config?undo={snapshot.name}&outcome=applied").get_data(as_text=True)
     assert "Applied." not in body
+    assert f"/snapshots/{snapshot.name}/restore" not in body
+
+
+def test_the_banner_belongs_to_the_page_that_was_changed(writer: FlaskClient) -> None:
+    response = _apply(writer, "applications/elsewhere", '{"type": "python 3", "module": "m"}')
+    assert "Applied." not in writer.get("/config").get_data(as_text=True)
+    assert "Applied." in writer.get(response.headers["Location"]).get_data(as_text=True)
 
 
 def test_no_undo_banner_when_writes_are_disabled(web: FlaskClient) -> None:
@@ -510,16 +513,12 @@ def test_a_stored_document_differing_from_what_was_sent_is_reported(tmp_path: Pa
         )
 
     app = create_app(
-        Settings(
-            enable_writes=True,
-            secret_key=SECRET,
-            snapshot_dir=tmp_path / "s",
-            session_cookie_secure=False,
-        ),
+        write_settings(tmp_path / "s"),
         client_factory=factory,
         write_client_factory=factory,
     )
-    with app.test_client() as client:
+    with app.test_client() as raw_client:
+        client = as_proxy(raw_client)
         from freeunit_ui.web.writes import baseline_digest
 
         token = token_from(client, "/edit/applications/lossy")
@@ -533,7 +532,7 @@ def test_a_stored_document_differing_from_what_was_sent_is_reported(tmp_path: Pa
                 "confirm": "yes",
             },
         )
-        assert "outcome=differs" in response.headers["Location"]
+        assert response.status_code == 302
         body = client.get(response.headers["Location"]).get_data(as_text=True)
     assert "differs from what you sent" in body
 

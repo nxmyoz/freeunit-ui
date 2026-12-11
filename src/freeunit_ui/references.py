@@ -15,8 +15,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib.parse import unquote
 
-Kind = Literal["application", "route", "certificate"]
+from .pointers import escape
+
+Kind = Literal["application", "route", "upstream", "certificate", "other"]
+
+#: What each ``pass`` prefix names.
+_KINDS: dict[str, Kind] = {
+    "applications": "application",
+    "routes": "route",
+    "upstreams": "upstream",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +39,8 @@ class Reference:
     #: ``None`` when the destination is built from variables and only Unit can
     #: resolve it, at request time.
     resolved: bool | None
+    #: The application, route or upstream named, decoded; ``None`` when dynamic.
+    name: str | None = None
 
     @property
     def is_broken(self) -> bool:
@@ -59,21 +71,54 @@ def _names(value: Any) -> list[str]:
     return []
 
 
-def _destination(target: str, applications: set[str], routes: Any) -> tuple[Kind, bool | None]:
-    """Classify a pass destination and say whether it resolves."""
-    # Unit expands variables such as $host when the request arrives, so a
-    # destination containing one cannot be judged here.
-    dynamic = "$" in target
+def _split_pass(target: str) -> list[str] | None:
+    """Split a literal destination the way unitd does, or ``None`` if it cannot.
 
-    head, _, rest = target.partition("/")
-    if head == "applications":
-        return "application", None if dynamic else rest in applications
-    if head == "routes":
-        if not rest:
-            return "route", isinstance(routes, list)
-        return "route", None if dynamic else isinstance(routes, dict) and rest in routes
-    # Anything else (upstreams in newer releases, say) is not judged.
-    return "route", None
+    unitd cuts at ``/`` into at most three segments - kind, name and, for an
+    application, a target - and percent-decodes each one, so an application
+    named ``a/b`` is addressed as ``applications/a%2Fb``.
+    """
+    parts = target.split("/")
+    if len(parts) > 3 or "" in parts:
+        return None
+    return [unquote(part) for part in parts]
+
+
+def _destination(target: str, config: dict[str, Any]) -> tuple[Kind, bool | None, str | None]:
+    """Classify a pass destination, say whether it resolves, and name what it names."""
+    head = target.partition("/")[0]
+    kind = _KINDS.get(head, "other")
+    # Unit expands variables such as $host, and njs templates, when the request
+    # arrives, so such a destination cannot be judged here.
+    if "$" in target or "`" in target:
+        return kind, None, None
+
+    parts = _split_pass(target)
+    if parts is None or kind == "other":
+        return kind, False, None
+
+    if kind == "route":
+        routes = config.get("routes")
+        if len(parts) == 1:
+            return kind, isinstance(routes, list), None
+        name = parts[1]
+        return kind, len(parts) == 2 and isinstance(routes, dict) and name in routes, name
+
+    if len(parts) < 2:
+        return kind, False, None
+    name = parts[1]
+    if kind == "upstream":
+        upstreams = config.get("upstreams")
+        return kind, len(parts) == 2 and isinstance(upstreams, dict) and name in upstreams, name
+
+    applications = config.get("applications")
+    app = applications.get(name) if isinstance(applications, dict) else None
+    if not isinstance(app, dict):
+        return kind, False, name
+    if len(parts) == 3:
+        targets = app.get("targets")
+        return kind, isinstance(targets, dict) and parts[2] in targets, name
+    return kind, True, name
 
 
 def _steps(routes: Any) -> list[tuple[str, Any]]:
@@ -84,7 +129,7 @@ def _steps(routes: Any) -> list[tuple[str, Any]]:
     elif isinstance(routes, dict):
         for name, steps in routes.items():
             if isinstance(steps, list):
-                found += [(f"/routes/{name}/{i}", step) for i, step in enumerate(steps)]
+                found += [(f"/routes/{escape(name)}/{i}", step) for i, step in enumerate(steps)]
     return found
 
 
@@ -97,6 +142,11 @@ def _actions(action: Any, pointer: str) -> list[tuple[str, Any]]:
     if isinstance(fallback, dict):
         found += _actions(fallback, f"{pointer}/fallback")
     return found
+
+
+def _pass_reference(source: str, target: str, config: dict[str, Any]) -> Reference:
+    kind, resolved, name = _destination(target, config)
+    return Reference(source, kind, target, resolved, name)
 
 
 def analyse(config: Any, certificates: set[str] | None = None) -> Report:
@@ -116,38 +166,30 @@ def analyse(config: Any, certificates: set[str] | None = None) -> Report:
     stored = certificates or set()
     applications_value = config.get("applications")
     applications = set(applications_value) if isinstance(applications_value, dict) else set()
-    routes = config.get("routes")
     references: list[Reference] = []
 
     listeners = config.get("listeners")
     for address, listener in listeners.items() if isinstance(listeners, dict) else ():
         if not isinstance(listener, dict):
             continue
+        base = f"/listeners/{escape(address)}"
         if isinstance(listener.get("pass"), str):
-            kind, resolved = _destination(listener["pass"], applications, routes)
-            references.append(
-                Reference(f"/listeners/{address}/pass", kind, listener["pass"], resolved)
-            )
+            references.append(_pass_reference(f"{base}/pass", listener["pass"], config))
         tls = listener.get("tls")
         if isinstance(tls, dict):
             references += [
-                Reference(
-                    f"/listeners/{address}/tls/certificate", "certificate", name, name in stored
-                )
+                Reference(f"{base}/tls/certificate", "certificate", name, name in stored, name)
                 for name in _names(tls.get("certificate"))
             ]
 
-    for pointer, step in _steps(routes):
+    for pointer, step in _steps(config.get("routes")):
         if not isinstance(step, dict):
             continue
         for action_pointer, action in _actions(step.get("action"), f"{pointer}/action"):
             if isinstance(action.get("pass"), str):
-                kind, resolved = _destination(action["pass"], applications, routes)
-                references.append(
-                    Reference(f"{action_pointer}/pass", kind, action["pass"], resolved)
-                )
+                references.append(_pass_reference(f"{action_pointer}/pass", action["pass"], config))
 
-    referenced_apps = {r.target.partition("/")[2] for r in references if r.kind == "application"}
+    referenced_apps = {r.name for r in references if r.kind == "application" and r.name}
     referenced_certs = {r.target for r in references if r.kind == "certificate"}
 
     return Report(

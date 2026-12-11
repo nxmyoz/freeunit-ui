@@ -1,0 +1,44 @@
+#!/sbin/openrc-run
+# freeunit-ui under gunicorn, outside FreeUnit, on a UNIX socket for nginx.
+# Settings come from /etc/conf.d/freeunit-ui (FREEUNIT_UI_* variables) and are
+# handed to gunicorn's workers with --env. Secrets are only accepted as files
+# (*_FILE): a value on the command line would show in every `ps`.
+
+name="freeunit-ui"
+description="Web interface for the FreeUnit control API"
+
+: "${FREEUNIT_UI_VENV:=/opt/freeunit-ui/venv}"
+: "${FREEUNIT_UI_SOCKET:=/run/freeunit-ui/ui.sock}"
+: "${FREEUNIT_UI_WORKERS:=2}"
+: "${FREEUNIT_UI_LOG:=/var/log/freeunit-ui.log}"
+
+command="${FREEUNIT_UI_VENV}/bin/gunicorn"
+command_args="--bind unix:${FREEUNIT_UI_SOCKET} --umask 0007 --workers ${FREEUNIT_UI_WORKERS} --error-logfile -"
+command_user="freeunit-ui:freeunit-ui"
+supervisor="supervise-daemon"
+output_log="${FREEUNIT_UI_LOG}"
+error_log="${FREEUNIT_UI_LOG}"
+
+depend() {
+	need net freeunit
+	before nginx
+}
+
+start_pre() {
+	checkpath -d -o freeunit-ui:nginx -m 0750 "${FREEUNIT_UI_SOCKET%/*}"
+	checkpath -f -o freeunit-ui:freeunit-ui -m 0600 "${FREEUNIT_UI_LOG}"
+
+	local var value
+	for var in $(set | sed -n 's/^\(FREEUNIT_UI_[A-Z_]*\)=.*/\1/p'); do
+		case "${var}" in
+			FREEUNIT_UI_VENV|FREEUNIT_UI_SOCKET|FREEUNIT_UI_WORKERS|FREEUNIT_UI_LOG)
+				continue ;;
+			FREEUNIT_UI_SECRET_KEY|FREEUNIT_UI_PROXY_SECRET)
+				eerror "${var} would be visible in the process list; use ${var}_FILE"
+				return 1 ;;
+		esac
+		eval "value=\${${var}}"
+		[ -n "${value}" ] && command_args="${command_args} --env ${var}=${value}"
+	done
+	command_args="${command_args} freeunit_ui.wsgi:application"
+}

@@ -43,6 +43,13 @@
 </section>
 {% endif %}
 
+{% for a in alarm %}
+<section class="alarm" role="alert">
+  <h2>Check the server before changing anything</h2>
+  <p>{{ a.message }}</p>
+</section>
+{% endfor %}
+
 {% if absent %}
 <p class="detail" role="status">Nothing is configured at this path yet. Applying a document here creates it.</p>
 {% endif %}
@@ -66,7 +73,7 @@
   <ul>
     {% for f in findings %}
     <li class="{{ 'certain' if f.is_certain else 'uncertain' }}">
-      <code>{{ f.pointer }}</code> — {{ f.message }}
+      {% if f.pointer %}<code>{{ f.pointer }}</code> — {% endif %}{{ f.message }}
     </li>
     {% endfor %}
   </ul>

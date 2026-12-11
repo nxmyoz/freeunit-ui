@@ -9,11 +9,10 @@
         "freeunit-ui": {
             "type": "python 3",
 
-            "user": "freeunit",
-            "group": "freeunit",
+            "user": "freeunit-ui",
+            "group": "freeunit-ui",
 
-            "home": "/opt/freeunit-ui/.venv",
-            "path": "/opt/freeunit-ui/src",
+            "home": "/opt/freeunit-ui/venv",
             "module": "freeunit_ui.wsgi",
             "callable": "application",
 
@@ -25,6 +24,8 @@
 
                 "FREEUNIT_UI_AUTH_HEADER": "X-Forwarded-User",
                 "FREEUNIT_UI_REQUIRE_AUTH": "true",
+                "FREEUNIT_UI_PROXY_SECRET_FILE": "/etc/freeunit-ui/proxy-secret",
+                "FREEUNIT_UI_SECRET_KEY_FILE": "/etc/freeunit-ui/secret-key",
 
                 "FREEUNIT_UI_ENABLE_WRITES": "false",
                 "FREEUNIT_UI_SNAPSHOT_DIR": "/var/lib/freeunit-ui/snapshots"
