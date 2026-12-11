@@ -7,6 +7,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-11
+
+### Added
+
+- `health_socket` in a hook: the health check connects to this UNIX socket instead of TCP, for an
+  application FreeUnit serves on a `unix:` listener (`health_socket =
+  "/run/freeunit/apps/shop.sock"`). `health_url` still gives the path and query and must then be
+  `http://localhost/<path>` - no other host, no port, no `https` - and `health_host`, if set, is
+  the `Host` header. The path must be absolute; the socket need not exist at start, and a missing
+  one fails the check, not the start. Without `health_socket`, nothing changes.
+
+### Fixed
+
+- A `health_url` whose port is no number, such as `http://127.0.0.1:abc/`, was accepted at start;
+  the hook then restarted the application and answered `500` instead of reporting its health
+  check. Such a URL, and a port above 65535, now stop the start like any other malformed key.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

@@ -188,8 +188,9 @@ $ curl -fsS --unix-socket /run/freeunit-ui-hooks/hooks.sock -X POST \
 - **Rate limited** per application (`min_interval`, 30 s by default, `429` with `Retry-After`),
   counting restarts from the overview too, across every worker and both services.
 - **An optional health check** after the restart: the hook's `health_url` is asked until it
-  answers 2xx or `health_timeout` runs out. If it never does, the answer is `503` - `curl -f` fails
-  the deploy - with a body that still says the restart happened.
+  answers 2xx or `health_timeout` runs out, over TCP or, with `health_socket`, over the UNIX socket
+  the application listens on. If it never does, the answer is `503` - `curl -f` fails the deploy -
+  with a body that still says the restart happened.
 - **Audited** like every change: one JSON line per call, refused ones included, with the hook, the
   application, the outcome and the health check; never the token.
 - **Its own switch**, `FREEUNIT_UI_ENABLE_HOOKS`, independent of writes: the interface can stay
@@ -206,6 +207,13 @@ min_interval = 30
 health_url = "http://127.0.0.1:8004/healthz"
 health_host = "shop.example.org"
 health_timeout = 20
+
+[hooks.blog-deploy]                  # an application on a UNIX socket listener
+applications = ["blog"]
+token_sha256 = "<from freeunit-ui hook-token>"
+health_url = "http://localhost/healthz"    # path and query; the host must be localhost
+health_host = "blog.example.org"
+health_socket = "/run/freeunit/apps/blog.sock"
 ```
 
 `freeunit-ui hook-token --hook shop-deploy` prints a fresh token, once, and the `token_sha256`

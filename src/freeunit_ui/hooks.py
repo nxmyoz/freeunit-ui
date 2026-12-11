@@ -11,6 +11,11 @@ token. They are read once, at start, from a TOML file that root owns::
     health_host = "shop.example.org"              # optional Host header for the probe
     health_timeout = 20              # seconds the probe keeps trying
 
+An application on a UNIX socket is checked through that socket instead::
+
+    health_url = "http://localhost/healthz"       # host must be localhost: no port, no https
+    health_socket = "/run/freeunit/apps/shop.sock"  # absolute; need not exist yet
+
 Only the digest is stored, so the file reveals nothing a caller could present.
 Anything the parser does not understand - an unknown key, a wrong type, a
 malformed digest - stops the interface from starting: a typo in a file that
@@ -30,6 +35,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+import httpx
 
 from .settings import ConfigurationError
 
@@ -55,6 +62,7 @@ _KNOWN_KEYS = frozenset(
         "min_interval",
         "health_url",
         "health_host",
+        "health_socket",
         "health_timeout",
     }
 )
@@ -75,6 +83,8 @@ class Hook:
     health_url: str | None = None
     health_host: str | None = None
     health_timeout: float = DEFAULT_HEALTH_TIMEOUT
+    #: UNIX socket the probe connects to instead of ``health_url``'s host.
+    health_socket: str | None = None
 
     def may_restart(self, application: str) -> bool:
         """Whether this hook names ``application``."""
@@ -198,6 +208,14 @@ def _health_url(path: Path, where: str, value: Any) -> str | None:
         raise _fail(path, where, "'health_url' must be an http:// or https:// URL with a host")
     if parts.username or parts.password:
         raise _fail(path, where, "'health_url' must not carry credentials")
+    try:
+        # The probe parses it again, after the restart: what it would refuse there
+        # (a port that is no number, say) must stop the start here, not end the
+        # hook's answer in a 500.
+        _ = parts.port
+        httpx.URL(value)
+    except (ValueError, httpx.InvalidURL) as exc:
+        raise _fail(path, where, f"'health_url' is not a usable URL: {exc}") from None
     return str(value)
 
 
@@ -208,6 +226,32 @@ def _health_host(path: Path, where: str, value: Any, url: str | None) -> str | N
         raise _fail(path, where, "'health_host' must be a host name without spaces")
     if url is None:
         raise _fail(path, where, "'health_host' needs 'health_url'")
+    return value
+
+
+def _health_socket(path: Path, where: str, value: Any, url: str | None) -> str | None:
+    """The socket the health check connects through, if the hook names one.
+
+    It is not looked for here: the application may not be running yet, and a
+    socket that is missing when the check runs fails that check, not the start.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.startswith("/") or "\0" in value:
+        raise _fail(path, where, "'health_socket' must be the absolute path of a UNIX socket")
+    if url is None:
+        raise _fail(path, where, "'health_socket' needs 'health_url'")
+    parts = urlsplit(url)
+    # The socket decides where the request goes, so a host or port in the URL
+    # would only mislead whoever reads the file; and TLS would be verified
+    # against "localhost", which no real certificate names.
+    if parts.scheme != "http" or parts.hostname != "localhost" or parts.port is not None:
+        raise _fail(
+            path,
+            where,
+            "with 'health_socket', 'health_url' must be http://localhost/<path>; "
+            "set the Host header with 'health_host'",
+        )
     return value
 
 
@@ -245,6 +289,7 @@ def _hook(path: Path, name: str, table: Any) -> Hook:
             DEFAULT_HEALTH_TIMEOUT,
             MAX_HEALTH_TIMEOUT,
         ),
+        health_socket=_health_socket(path, where, table.get("health_socket"), url),
     )
 
 

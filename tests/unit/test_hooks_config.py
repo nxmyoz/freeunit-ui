@@ -33,6 +33,7 @@ def test_a_minimal_hook_gets_the_defaults(tmp_path: Path) -> None:
     assert hook.applications == frozenset({"shop"})
     assert hook.min_interval == 30
     assert hook.health_url is None
+    assert hook.health_socket is None
     assert hook.health_timeout == 20.0
     assert len(loaded) == 1
     assert "shop-deploy" in loaded
@@ -50,6 +51,29 @@ def test_every_key_is_read(tmp_path: Path) -> None:
     assert (hook.min_interval, hook.health_timeout) == (0, 2.5)
     assert hook.health_url == "http://127.0.0.1:8004/healthz"
     assert hook.health_host == "shop.example.org"
+
+
+def test_a_health_socket_is_read(tmp_path: Path) -> None:
+    text = _hook(
+        'health_url = "http://localhost/healthz?deep=1"\n'
+        'health_host = "shop.example.org"\n'
+        'health_socket = "/run/freeunit/apps/shop.sock"\n'
+    )
+    hook = hooks.load(_file(tmp_path, text)).authenticate("shop-deploy", TOKEN)
+    assert hook is not None
+    assert hook.health_url == "http://localhost/healthz?deep=1"
+    assert hook.health_host == "shop.example.org"
+    assert hook.health_socket == "/run/freeunit/apps/shop.sock"
+
+
+def test_a_health_socket_need_not_exist_yet(tmp_path: Path) -> None:
+    # The application may not be running when the interface starts.
+    absent = tmp_path / "apps" / "shop.sock"
+    text = _hook(f'health_url = "http://localhost/healthz"\nhealth_socket = "{absent}"\n')
+    hook = hooks.load(_file(tmp_path, text)).authenticate("shop-deploy", TOKEN)
+    assert hook is not None
+    assert hook.health_socket == str(absent)
+    assert not absent.exists()
 
 
 def test_an_upper_case_digest_is_accepted(tmp_path: Path) -> None:
@@ -131,6 +155,32 @@ def test_a_file_that_is_not_utf8_is_refused(tmp_path: Path) -> None:
         (_hook('health_url = "http:///healthz"\n'), "http:// or https://"),
         (_hook("health_url = 8004\n"), "http:// or https://"),
         (_hook('health_url = "http://user:pw@127.0.0.1/"\n'), "credentials"),
+        (_hook('health_url = "http://127.0.0.1:abc/"\n'), "not a usable URL"),
+        (_hook('health_url = "http://127.0.0.1:65536/"\n'), "not a usable URL"),
+        (_hook('health_socket = "/run/freeunit/apps/shop.sock"\n'), "needs 'health_url'"),
+        *(
+            (
+                _hook(f'health_url = "http://localhost/healthz"\nhealth_socket = {value}\n'),
+                "absolute path of a UNIX socket",
+            )
+            for value in ('"shop.sock"', '"run/shop.sock"', '"./shop.sock"', '""', "1", "[]")
+        ),
+        (
+            _hook('health_url = "http://localhost/"\nhealth_socket = "/run/a\\u0000.sock"\n'),
+            "absolute path of a UNIX socket",
+        ),
+        *(
+            (
+                _hook(f'health_url = "{url}"\nhealth_socket = "/run/freeunit/apps/shop.sock"\n'),
+                "must be http://localhost/<path>",
+            )
+            for url in (
+                "http://127.0.0.1:8004/healthz",
+                "http://shop.example.org/healthz",
+                "http://localhost:8004/healthz",
+                "https://localhost/healthz",
+            )
+        ),
         (_hook('health_host = "shop.example.org"\n'), "needs 'health_url'"),
         (
             _hook('health_url = "http://127.0.0.1/"\nhealth_host = "a b"\n'),

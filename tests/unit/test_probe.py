@@ -119,6 +119,12 @@ def test_the_probe_ignores_proxy_variables(monkeypatch: pytest.MonkeyPatch) -> N
     assert seen[0].url.host == "127.0.0.1"
 
 
+def test_an_injected_transport_wins_over_a_socket() -> None:
+    # Tests inject a transport; a hook's socket must not bypass it.
+    result = probe(URL, uds="/nonexistent/shop.sock", timeout=1, transport=_answers(200))
+    assert result == HealthResult("ok", 200, result.elapsed)
+
+
 def _hook(**changes: object) -> Hook:
     values: dict[str, object] = {
         "name": "shop-deploy",

@@ -5,6 +5,9 @@ about whether the new ones serve. A hook may name a URL to ask: it is requested
 until it answers 2xx or the hook's ``health_timeout`` runs out, so an
 application that takes a few seconds to come up is not reported as broken.
 
+An application FreeUnit serves on a UNIX socket is asked through that socket
+(the hook's ``health_socket``): the URL then only supplies the path and query.
+
 Proxy environment variables are ignored, as for control traffic, and redirects
 are not followed: a probe that ends up somewhere else has not checked this
 application.
@@ -57,6 +60,7 @@ def probe(
     url: str,
     *,
     host: str | None = None,
+    uds: str | None = None,
     timeout: float,
     transport: httpx.BaseTransport | None = None,
     clock: Callable[[], float] = time.monotonic,
@@ -67,13 +71,19 @@ def probe(
     Args:
         url: What to request.
         host: ``Host`` header to send instead of the URL's, for a virtual host
-            reached through a loopback address.
+            reached through a loopback address or a socket.
+        uds: Path of a UNIX socket to connect to; the URL's host then only
+            names the default ``Host`` header.
         timeout: Total seconds to keep trying.
-        transport: For tests.
+        transport: For tests; when given, ``uds`` is not used.
         clock: Monotonic clock, for tests.
         sleep: Pause between attempts, for tests.
     """
     headers = {"Host": host} if host else {}
+    if transport is None and uds is not None:
+        # trust_env=False here too: nothing from the environment (SSL_CERT_FILE
+        # and the like) shapes a connection the hooks file alone describes.
+        transport = httpx.HTTPTransport(uds=uds, trust_env=False)
     started = clock()
     deadline = started + timeout
     last_status: int | None = None
@@ -112,6 +122,7 @@ def make_prober(transport: httpx.BaseTransport | None = None) -> Prober:
         return probe(
             hook.health_url,
             host=hook.health_host,
+            uds=hook.health_socket,
             timeout=hook.health_timeout,
             transport=transport,
         )

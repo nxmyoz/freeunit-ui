@@ -188,11 +188,23 @@ min_interval = 30                # seconds between restarts of one application (
 health_url = "http://127.0.0.1:8004/healthz"   # optional
 health_host = "shop.example.org"               # optional Host header for that request
 health_timeout = 20              # seconds the check keeps trying (default 20, at most 60)
+# health_socket = "/run/freeunit/apps/shop.sock"  # optional: ask over this UNIX socket instead
+#                                                 # (then health_url = "http://localhost/...")
 
 [hooks.blog-deploy]
 applications = ["blog", "blog-worker"]
 token_sha256 = "<64 hex digits>"
 ```
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `applications` | yes | Names of the applications this hook may restart |
+| `token_sha256` | yes | SHA-256 of the hook's token, from `freeunit-ui hook-token` |
+| `min_interval` | no | Seconds between two restarts of one application, by anyone (default 30, at most 86400) |
+| `health_url` | no | URL to ask after the restart until it answers 2xx; without it there is no health check |
+| `health_host` | no | `Host` header for that request; needs `health_url` |
+| `health_socket` | no | Absolute path of the UNIX socket to ask `health_url` over instead of TCP; needs `health_url`, which must then be `http://localhost/<path>` |
+| `health_timeout` | no | Seconds the check keeps trying (default 20, at most 60) |
 
 It is read once, when the service starts. Anything wrong in it - an unknown key, a malformed
 digest, an empty application list, two hooks sharing a token, a file group or others may write -
@@ -306,6 +318,36 @@ The health check asks `health_url` - with `health_host` as the `Host` header, so
 behind a loopback listener can be checked - until it answers 2xx or `health_timeout` runs out,
 pausing half a second between attempts. Redirects are not followed and proxy variables are
 ignored.
+
+An application FreeUnit serves on a UNIX socket listener (`"unix:/run/freeunit/apps/shop.sock"`)
+is checked through that socket. `health_socket` says where to connect; `health_url` then supplies
+only the path and query, and must name the host `localhost`, with no port and over plain `http`, so
+that nobody reads it as the place the request goes (and TLS on a local socket would be verified
+against `localhost`, which no real certificate names). The `Host` header is `localhost` unless
+`health_host` sets one - which a listener routing on the host needs:
+
+```toml
+[hooks.shop-deploy]
+applications = ["shop"]
+token_sha256 = "<64 hex digits>"
+health_url = "http://localhost/healthz"
+health_host = "shop.example.org"
+health_socket = "/run/freeunit/apps/shop.sock"
+health_timeout = 20
+```
+
+The path must be absolute; whether the socket exists is not checked at start, since the
+application may not be running yet - a socket that is missing when a hook runs fails that health
+check (`503`). The check runs as `freeunit-ui`, so that account must be able to connect: search
+permission on every directory down to the socket, for example through the group of
+`/run/freeunit/apps/`. Without that, every check fails with `"http_status": null`. To try it as
+that account:
+
+```console
+# su -s /bin/sh -c 'curl -sS -o /dev/null -w "%{http_code}\n" -H "Host: shop.example.org" \
+      --unix-socket /run/freeunit/apps/shop.sock http://localhost/healthz' freeunit-ui
+200
+```
 
 A CI job on the same host, for example a Forgejo or GitHub Actions runner running as `ci-runner`:
 
@@ -451,3 +493,5 @@ With deploy hooks:
 - [ ] for a remote CI: a separate nginx server, `allow`/`deny` for its addresses, nothing but
       `/hooks/` passed on
 - [ ] a health check on every hook whose application has an endpoint for one
+- [ ] with `health_socket`: `freeunit-ui` can reach the application's socket (directory search
+      permission), checked once by hand with `curl --unix-socket`

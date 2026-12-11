@@ -1,7 +1,8 @@
 """End-to-end test over a real UNIX domain socket.
 
 Everything else drives the client through ``httpx.MockTransport``, which never
-touches a socket. This exercises the transport actually used against unitd.
+touches a socket. This exercises the transport actually used against unitd, and
+the one a hook's health check uses against an application on a UNIX socket.
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ import pytest
 from flask.testing import FlaskClient
 
 from freeunit_ui.app import create_app, create_hooks_app
-from freeunit_ui.hooks import token_digest
+from freeunit_ui.hooks import Hook, token_digest
+from freeunit_ui.probe import HealthResult, make_prober, probe
 from freeunit_ui.settings import Settings
 from freeunit_ui.unit import UnitClient
 from tests.conftest import DEFAULT_ROUTES
@@ -97,3 +99,149 @@ def test_a_hook_restarts_over_a_unix_socket(unit_socket: str, tmp_path: Path) ->
         )
     assert response.status_code == 200
     assert response.get_json()["health"]["status"] == "skipped"
+
+
+# --- the health check, against an application on a UNIX socket ----------------------
+
+
+class _ApplicationHandler(BaseHTTPRequestHandler):
+    """Answer the way the test set the application up to, then hang up."""
+
+    server: _ApplicationServer
+
+    def do_GET(self) -> None:
+        app = self.server
+        app.seen.append((self.path, self.headers.get("Host")))
+        if app.stalls:
+            app.release.wait(5)  # never answers while the probe waits
+            return
+        body = b"x" * 65536  # a body the probe must not read
+        self.send_response(app.status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        """Silence the default stderr logging."""
+
+
+class _ApplicationServer(socketserver.ThreadingUnixStreamServer):
+    """An application served on a UNIX socket, as a FreeUnit listener would."""
+
+    daemon_threads = True
+
+    def __init__(self, path: str) -> None:
+        super().__init__(path, _ApplicationHandler)
+        self.path = path
+        self.status = 200
+        self.stalls = False
+        self.release = threading.Event()
+        self.seen: list[tuple[str, str | None]] = []
+
+
+@pytest.fixture
+def application(tmp_path: Path) -> Iterator[_ApplicationServer]:
+    """Run an application on a UNIX socket and yield it."""
+    server = _ApplicationServer(str(tmp_path / "shop.sock"))
+    poll = {"poll_interval": 0.05}  # a quicker shutdown than the default 0.5 s
+    thread = threading.Thread(target=server.serve_forever, kwargs=poll, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_the_probe_asks_over_the_socket(application: _ApplicationServer) -> None:
+    result = probe("http://localhost/healthz?deep=1", uds=application.path, timeout=2)
+    assert (result.status, result.http_status) == ("ok", 200)
+    assert application.seen == [("/healthz?deep=1", "localhost")]
+
+
+def test_the_probe_sends_the_host_header_over_the_socket(
+    application: _ApplicationServer,
+) -> None:
+    result = probe(
+        "http://localhost/healthz", host="shop.example.org", uds=application.path, timeout=2
+    )
+    assert result.status == "ok"
+    assert application.seen == [("/healthz", "shop.example.org")]
+
+
+def test_a_5xx_over_the_socket_fails_with_its_status(application: _ApplicationServer) -> None:
+    application.status = 503
+    result = probe("http://localhost/healthz", uds=application.path, timeout=0.3)
+    assert (result.status, result.http_status) == ("failed", 503)
+    assert result.elapsed >= 0.3
+
+
+def test_an_application_that_never_answers_times_out(application: _ApplicationServer) -> None:
+    application.stalls = True
+    result = probe("http://localhost/healthz", uds=application.path, timeout=0.3)
+    assert (result.status, result.http_status) == ("failed", None)
+    assert 0.3 <= result.elapsed < 2
+    assert len(application.seen) == 1
+
+
+def test_a_socket_that_is_not_there_fails(tmp_path: Path) -> None:
+    # The application is not running: the check fails, nothing raises.
+    result = probe("http://localhost/healthz", uds=str(tmp_path / "absent.sock"), timeout=0.2)
+    assert (result.status, result.http_status) == ("failed", None)
+
+
+def test_the_default_prober_uses_the_hooks_socket(application: _ApplicationServer) -> None:
+    hook = Hook(
+        name="shop-deploy",
+        applications=frozenset({"shop"}),
+        token_sha256="0" * 64,
+        health_url="http://localhost/healthz",
+        health_socket=application.path,
+        health_timeout=2.0,
+    )
+    result = make_prober()(hook)
+    assert isinstance(result, HealthResult)
+    assert result.status == "ok"
+    assert application.seen == [("/healthz", "localhost")]
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "health"),
+    [(200, 200, "ok"), (500, 503, "failed")],
+)
+def test_a_hook_checks_health_over_the_application_socket(
+    unit_socket: str,
+    application: _ApplicationServer,
+    tmp_path: Path,
+    status: int,
+    answer: int,
+    health: str,
+) -> None:
+    # unitd and the application both on real sockets, with the default clients.
+    application.status = status
+    token = "a-token-for-the-health-socket-0123456789ab"
+    hooks = tmp_path / "hooks.toml"
+    hooks.write_text(
+        "[hooks.blog-deploy]\n"
+        'applications = ["blog"]\n'
+        f'token_sha256 = "{token_digest(token)}"\n'
+        'health_url = "http://localhost/healthz"\n'
+        'health_host = "blog.example.org"\n'
+        f'health_socket = "{application.path}"\n'
+        "health_timeout = 0.3\n"
+    )
+    hooks.chmod(0o600)
+    settings = Settings(
+        control=unit_socket, enable_hooks=True, hooks_file=hooks, state_dir=tmp_path / "state"
+    )
+    with create_hooks_app(settings).test_client() as client:
+        response = client.post(
+            "/hooks/blog-deploy/restart/blog", headers={"Authorization": f"Bearer {token}"}
+        )
+    assert response.status_code == answer
+    body = response.get_json()
+    assert body["application"] == "blog"
+    assert (body["health"]["status"], body["health"]["http_status"]) == (health, status)
+    assert application.seen[0] == ("/healthz", "blog.example.org")
