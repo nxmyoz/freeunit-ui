@@ -136,7 +136,8 @@ merely reversible. Application environment values - where credentials live - are
 browsing and in comparisons.
 
 **Applications** can be restarted from the overview. Not a configuration change: nothing is
-stored, no snapshot is taken.
+stored, no snapshot is taken. The overview shows each application's last restart - when, by whom
+or which deploy hook, and how it ended.
 
 **Certificate bundles** upload by file or paste. Replacing an existing one (FreeUnit 1.37.0 and
 newer) needs an explicit confirmation that shows its fingerprint and the listeners using it, since
@@ -166,6 +167,51 @@ comes back with your edit and unitd's own JSON Pointer and typo suggestion; if i
 but could not store it, you are told it will not survive a restart. Every attempt is logged as one
 JSON line - who, what, how it ended, and the document's SHA-256, never its content.
 
+## Deploy hooks
+
+Deploy pipelines often finish with a restart of their application. Once the control socket
+belongs to root, a CI runner account or a person without sudo can no longer send that request to
+unitd. Deploy hooks give them exactly that and nothing more:
+
+```console
+$ curl -fsS --unix-socket /run/freeunit-ui-hooks/hooks.sock -X POST \
+      -H "Authorization: Bearer $(cat ~/.config/shop-deploy.token)" \
+      http://localhost/hooks/shop-deploy/restart/shop
+{"application":"shop","health":{"elapsed":0.412,"http_status":200,"status":"ok"},"hook":"shop-deploy","restarted_at":"2026-12-11T10:00:00Z"}
+```
+
+- **Restart only.** A hook names the applications it may restart; it can never touch the
+  configuration. The control API client hooks are given has no method that could.
+- **A token per hook**, stored only as its SHA-256 in a root-owned TOML file
+  (`FREEUNIT_UI_HOOKS_FILE`), compared in constant time. An unknown hook and a wrong token get the
+  same `401`; an application outside the hook gets `403`, one unitd does not have `404`.
+- **Rate limited** per application (`min_interval`, 30 s by default, `429` with `Retry-After`),
+  counting restarts from the overview too, across every worker and both services.
+- **An optional health check** after the restart: the hook's `health_url` is asked until it
+  answers 2xx or `health_timeout` runs out. If it never does, the answer is `503` - `curl -f` fails
+  the deploy - with a body that still says the restart happened.
+- **Audited** like every change: one JSON line per call, refused ones included, with the hook, the
+  application, the outcome and the health check; never the token.
+- **Its own switch**, `FREEUNIT_UI_ENABLE_HOOKS`, independent of writes: the interface can stay
+  read-only and still serve hooks. `freeunit_ui.hooks_wsgi:application` serves hooks and nothing
+  else, for a second service on a socket only a deploy group can reach; the main interface can
+  serve `/hooks/` too, for a CI elsewhere reaching it through nginx.
+
+```toml
+# /etc/freeunit-ui/hooks.toml - root:freeunit-ui 0640
+[hooks.shop-deploy]
+applications = ["shop"]
+token_sha256 = "<from freeunit-ui hook-token>"
+min_interval = 30
+health_url = "http://127.0.0.1:8004/healthz"
+health_host = "shop.example.org"
+health_timeout = 20
+```
+
+`freeunit-ui hook-token --hook shop-deploy` prints a fresh token, once, and the `token_sha256`
+line to paste; it writes the token nowhere. [docs/deployment.md](docs/deployment.md#deploy-hooks)
+has the service, the socket's permissions, the nginx location for a remote CI, and token rotation.
+
 ## Configuration
 
 Every setting is an environment variable prefixed `FREEUNIT_UI_`.
@@ -173,7 +219,7 @@ Every setting is an environment variable prefixed `FREEUNIT_UI_`.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `FREEUNIT_UI_CONTROL` | `/run/freeunit.sock` | Control socket path, or an `http://` URL for a TCP control socket |
-| `FREEUNIT_UI_ALLOW_TCP_CONTROL` | `false` | Permit writes over a TCP control endpoint, where unitd checks nobody |
+| `FREEUNIT_UI_ALLOW_TCP_CONTROL` | `false` | Permit writes and hooks over a TCP control endpoint, where unitd checks nobody |
 | `FREEUNIT_UI_HOST` | `127.0.0.1` | Development server bind address |
 | `FREEUNIT_UI_PORT` | `8099` | Development server port |
 | `FREEUNIT_UI_TIMEOUT` | `10.0` | Control API request timeout, seconds |
@@ -192,6 +238,9 @@ Every setting is an environment variable prefixed `FREEUNIT_UI_`.
 | `FREEUNIT_UI_SESSION_COOKIE_SECURE` | `true` | Mark the session cookie Secure; turn off only for plain-HTTP loopback testing |
 | `FREEUNIT_UI_SNAPSHOT_DIR` | `/var/lib/freeunit-ui/snapshots` | Where configuration is saved before each change |
 | `FREEUNIT_UI_SNAPSHOT_KEEP` | `50` | Snapshots retained before pruning |
+| `FREEUNIT_UI_STATE_DIR` | parent of the snapshot directory | Where the last restart of each application is kept; every service of one installation must agree |
+| `FREEUNIT_UI_ENABLE_HOOKS` | `false` | Serve deploy hooks, independent of writes |
+| `FREEUNIT_UI_HOOKS_FILE` | — | The hooks file, TOML; required with hooks, read once at start |
 | `FREEUNIT_UI_SHRINK_ALARM_RATIO` | `0.25` | Warn when the running configuration is smaller than this fraction of the newest snapshot |
 
 Distributions differ on the socket path: a Gentoo overlay package for FreeUnit might use
@@ -221,6 +270,7 @@ In scope: reading and presenting what the control API exposes, making expiry, mi
 and runtime health legible, and editing configuration safely for operators who opt in.
 
 Out of scope: being a PaaS, deploying applications, managing the host, or wrapping `unitctl`.
+Deploy hooks restart an application at the end of someone else's deploy; they do not deploy.
 
 ## Documentation
 

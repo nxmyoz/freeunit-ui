@@ -9,6 +9,11 @@ rewrite.
 
 Documents are recorded by SHA-256, never by content: a configuration can hold
 secrets, and a certificate upload holds a private key.
+
+Deploy hook calls are recorded on the same logger, refused ones included, with
+the hook, the application, the outcome and the health check - never the token,
+nor its digest. Their ``who`` is the hook, never an identity header: the token
+is what authenticated them, and a header on that path is the caller's claim.
 """
 
 from __future__ import annotations
@@ -16,6 +21,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import socket
+import struct
 import sys
 from typing import Any
 
@@ -78,4 +85,75 @@ def record(
         entry["sha256"] = digest(document)
     if detail:
         entry["detail"] = detail
+    _emit(entry)
+
+
+#: Longest caller-chosen string (a hook or application name from the URL) kept
+#: in a line, so a refused request cannot fill the log.
+_MAX_NAME = 128
+
+
+def _bounded(value: str) -> str:
+    return value if len(value) <= _MAX_NAME else value[:_MAX_NAME] + "..."
+
+
+def peer_uid() -> int | None:
+    """The local user on the other end of a UNIX socket connection, when known.
+
+    gunicorn hands the connection to the application as ``gunicorn.socket``;
+    on a UNIX socket the kernel says who connected, which no header can fake.
+    Through nginx this is nginx's user; on the hooks socket it is the deploy
+    account. ``None`` elsewhere (TCP, other servers, the test client).
+    """
+    conn = request.environ.get("gunicorn.socket")
+    option = getattr(socket, "SO_PEERCRED", None)
+    if not isinstance(conn, socket.socket) or option is None or conn.family != socket.AF_UNIX:
+        return None
+    try:
+        raw = conn.getsockopt(socket.SOL_SOCKET, option, struct.calcsize("3i"))
+    except OSError:
+        return None
+    _pid, uid, _gid = struct.unpack("3i", raw)
+    return int(uid)
+
+
+def record_hook(
+    hook: str,
+    application: str,
+    outcome: str,
+    *,
+    authenticated: bool,
+    health: str | None = None,
+    detail: str | None = None,
+) -> None:
+    """Log one deploy hook call, whatever became of it.
+
+    Args:
+        hook: The hook named in the URL; for a refused call, as the caller gave it.
+        application: The application named in the URL.
+        outcome: ``restarted``, ``unauthorized``, ``forbidden``, ``rate limited``...
+        authenticated: Whether the token matched; only then is the hook ``who``.
+        health: ``ok``, ``failed`` or ``skipped``, once a restart happened.
+        detail: unitd's own message, for a failure.
+    """
+    entry: dict[str, Any] = {
+        "who": f"hook:{hook}" if authenticated else None,
+        "remote": request.remote_addr,
+        "action": "restart",
+        "via": "hook",
+        "hook": _bounded(hook),
+        "target": _bounded(application),
+        "outcome": outcome,
+    }
+    uid = peer_uid()
+    if uid is not None:
+        entry["peer_uid"] = uid
+    if health is not None:
+        entry["health"] = health
+    if detail:
+        entry["detail"] = detail
+    _emit(entry)
+
+
+def _emit(entry: dict[str, Any]) -> None:
     logger.info(json.dumps(entry, ensure_ascii=False, sort_keys=True))

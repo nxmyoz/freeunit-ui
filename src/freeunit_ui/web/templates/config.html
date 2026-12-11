@@ -31,6 +31,12 @@
   </ol>
 </nav>
 
+{% if last_restart %}
+<p class="last-restart{{ ' bad-box' if last_restart.troubled }}" role="status">Last restart
+<time datetime="{{ last_restart.at.isoformat() }}">{{ last_restart.at.strftime('%Y-%m-%d %H:%M:%S UTC') }}</time>
+by <code>{{ last_restart.via }}</code>: {{ last_restart.result }}.</p>
+{% endif %}
+
 {% if info %}
 <section class="reference">
   <h2>What this is</h2>

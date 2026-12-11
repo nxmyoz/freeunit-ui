@@ -12,6 +12,7 @@ from flask.testing import FlaskClient
 from freeunit_ui.app import create_app
 from freeunit_ui.settings import Settings
 from tests.conftest import make_client, make_handler
+from tests.markup import listed, table_rows
 
 
 def test_dashboard_renders_counters(web: FlaskClient) -> None:
@@ -67,9 +68,12 @@ def test_missing_config_member_renders_404(web: FlaskClient) -> None:
 
 
 def test_certificates_page_lists_bundles(web: FlaskClient) -> None:
-    body = web.get("/certificates").get_data(as_text=True)
-    assert "example.com" in body
-    assert "www.example.com" in body
+    rows = table_rows(web.get("/certificates").get_data(as_text=True))
+    (row,) = (r for r in rows if r["Bundle"] == "example")
+    assert row["Common name"] == "example.com"
+    assert listed(row["Alt names"]) == {"www.example.com"}
+    names = {row["Common name"]} | listed(row["Alt names"])
+    assert {"example.com", "www.example.com"} <= names
 
 
 def test_unreachable_control_socket_renders_502() -> None:

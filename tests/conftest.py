@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -98,10 +99,10 @@ def routes() -> dict[str, Any]:
 
 
 @pytest.fixture
-def app(routes: dict[str, Any]) -> Flask:
-    """Application wired to a mock control API."""
+def app(routes: dict[str, Any], tmp_path: Path) -> Flask:
+    """Application wired to a mock control API, keeping its state out of /var/lib."""
     return create_app(
-        Settings(control="/nonexistent.sock"),
+        Settings(control="/nonexistent.sock", state_dir=tmp_path / "state"),
         client_factory=lambda: make_client(make_handler(routes)),
     )
 

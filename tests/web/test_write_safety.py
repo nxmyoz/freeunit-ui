@@ -19,6 +19,7 @@ from freeunit_ui.health import EMPTY_DEFAULT
 from freeunit_ui.unit import UnitAPIError, UnitWriteClient
 from freeunit_ui.web.writes import baseline_digest
 from tests.conftest import CERTIFICATES_PAYLOAD, CONFIG_PAYLOAD, DEFAULT_ROUTES
+from tests.markup import facts
 from tests.web.conftest import (
     IDENTITY,
     Recorder,
@@ -371,7 +372,7 @@ def test_replacing_a_bundle_needs_confirmation(writer: FlaskClient, recorder: Re
     body = response.get_data(as_text=True)
     assert response.status_code == 409
     assert "A bundle named <code>example</code> exists" in body
-    assert "example.com" in body  # what is about to be replaced
+    assert facts(body)["Common name"] == "example.com"  # what is about to be replaced
     assert 'name="replace" value="example"' in body
     assert KEY_MATERIAL not in body  # key material is never echoed
     assert recorder.writes == []

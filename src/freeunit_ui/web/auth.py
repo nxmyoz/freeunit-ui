@@ -15,6 +15,11 @@ identity it likes. So:
 * the identity header is not read unless it is explicitly configured, and
   enabling ``require_auth`` without naming a header is refused at startup;
 * ``allowed_users`` narrows "anyone the proxy authenticated" to named operators.
+
+Deploy hooks are the one exception. They are not operators behind the proxy:
+each request carries a token that the hook view checks itself, so the gate
+steps aside for exactly the hooks blueprint's routes - and, so a wrong method
+gets its 405, for unmatched requests under ``/hooks/``, where no handler runs.
 """
 
 from __future__ import annotations
@@ -31,6 +36,12 @@ if TYPE_CHECKING:
 
 #: Endpoints the proxy must reach before it can authenticate anyone.
 _EXEMPT = frozenset({"web.healthz"})
+
+#: Where deploy hooks live. Only the hooks blueprint registers routes here.
+HOOK_PATH_PREFIX = "/hooks/"
+
+#: Name of the blueprint serving them.
+HOOKS_BLUEPRINT = "hooks"
 
 
 class NotAuthenticatedError(Exception):
@@ -61,6 +72,21 @@ def current_identity() -> str | None:
     return value or None
 
 
+def is_hook_request() -> bool:
+    """Whether the gate should leave this request to a deploy hook's own token check.
+
+    True for a route of the hooks blueprint, and for a request under the hooks
+    prefix that matched no route at all (a 404 or 405 follows, no handler runs).
+    Never for a route of any other blueprint, whatever its path, and never when
+    hooks are disabled.
+    """
+    if not get_settings().enable_hooks:
+        return False
+    if request.url_rule is not None:
+        return request.blueprint == HOOKS_BLUEPRINT
+    return request.path.startswith(HOOK_PATH_PREFIX)
+
+
 def register_auth(app: Flask) -> None:
     """Refuse requests that did not come through the proxy, or name nobody allowed."""
     settings = app.config[SETTINGS_KEY]
@@ -71,7 +97,7 @@ def register_auth(app: Flask) -> None:
     def _require_identity() -> None:
         # The liveness probe must answer for the proxy itself, which cannot
         # authenticate to a gate that exists to protect configuration.
-        if request.endpoint in _EXEMPT:
+        if request.endpoint in _EXEMPT or is_hook_request():
             return
         if not came_through_proxy():
             msg = (

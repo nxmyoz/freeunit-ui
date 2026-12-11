@@ -13,6 +13,9 @@ Ordered by increasing blast radius. Nothing here is committed to a date.
 - 0.5: hardening after an audit against FreeUnit 1.37.3 - proxy secret and allow-list, writes
   gated on every safeguard, dropped-configuration and missing-module detection, an audit log,
   session-carried banners, the 1.37.3 specification and its runtime semantics.
+- 0.6: deploy hooks - restart-only, token-per-hook, rate-limited and audited, with an optional
+  health check, on the interface or a hooks-only service; the last restart of each application on
+  the overview.
 
 ## Next, on the write path
 
@@ -27,6 +30,12 @@ dropped-configuration alarm and an audit log. Still missing:
    root-equivalent service.
 3. **An overlay ebuild** using the system's dev-python packages, so updates and security notices
    arrive through the package manager rather than a lock file.
+
+## Next, for deploy hooks
+
+- A restart from the overview that runs the health check of a hook naming that application.
+- A reload of the hooks file without a restart (`SIGHUP`), for token rotation without a gap.
+- Hook calls on the snapshots page, or a page of their own, rather than only in the audit log.
 
 ## Next: making the read-only view more useful
 

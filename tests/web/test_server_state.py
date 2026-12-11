@@ -77,11 +77,11 @@ def test_an_application_without_its_module_is_named() -> None:
     status = {**STATUS_PAYLOAD, "modules": MODULES}
     config = {
         "listeners": {},
-        "applications": {"redmine": {"type": "ruby 4.0"}, "blog": {"type": "python 3.14"}},
+        "applications": {"tracker": {"type": "ruby 4.0"}, "blog": {"type": "python 3.14"}},
     }
     body = _page(_serving(_routes(**{"/status": status, "/config": config})))
     assert "Applications without a language module" in body
-    assert "redmine" in body
+    assert "tracker" in body
     assert "ruby 4.0" in body
     assert "python3.14.unit.so" in body  # the modules table
 

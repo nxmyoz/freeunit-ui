@@ -24,6 +24,8 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 from flask import Blueprint, redirect, render_template, request, url_for
@@ -31,16 +33,22 @@ from werkzeug.wrappers import Response
 
 from freeunit_ui import audit
 from freeunit_ui.diff import Change, compare
-from freeunit_ui.extensions import get_client, get_snapshots, get_write_client
+from freeunit_ui.extensions import (
+    get_client,
+    get_restart_log,
+    get_snapshots,
+    get_write_client,
+)
 from freeunit_ui.pointers import to_segments
 from freeunit_ui.redact import redact
 from freeunit_ui.references import analyse
+from freeunit_ui.restarts import OUTCOME_UNKNOWN, RESTARTED, LastRestart, RestartLogError
 from freeunit_ui.schema import SPEC_VERSION, describe
 from freeunit_ui.schema import scaffolds as scaffold_catalogue
 from freeunit_ui.schema.validation import Finding
 from freeunit_ui.schema.validation import check as check_document
 from freeunit_ui.snapshots import SnapshotError
-from freeunit_ui.unit.errors import UnitAPIError, UnitOutcomeUnknownError
+from freeunit_ui.unit.errors import UnitAPIError, UnitConnectionError, UnitOutcomeUnknownError
 
 from . import notices
 from .auth import current_identity
@@ -466,6 +474,20 @@ def snapshots() -> str:
     )
 
 
+def _note_restart(name: str, entry: LastRestart) -> str | None:
+    """Record a restart where hooks and the overview see it.
+
+    The restart has happened by now; a state that cannot be written must not
+    turn into an error page claiming otherwise. Returns the problem, if any,
+    for the audit line.
+    """
+    try:
+        get_restart_log().record(name, entry)
+    except RestartLogError as exc:
+        return f"restart not recorded: {exc}"
+    return None
+
+
 @bp.post("/applications/<name>/restart")
 def restart(name: str) -> Response:
     """Restart an application's processes.
@@ -474,15 +496,33 @@ def restart(name: str) -> Response:
     applies: nothing is stored and the running configuration is untouched.
     Unit exposes restart as a GET, which would make it triggerable from any
     page an operator visits, so it is reached here through a form with a token.
+
+    Recorded as the application's last restart, which the overview shows and
+    deploy hooks count towards their rate limit. No health check runs: that
+    is defined per hook, and the operator is looking at the result anyway.
     """
     validate(request.form.get(FIELD_NAME))
+    identity = current_identity()
+    entry = LastRestart(
+        at=datetime.now(tz=UTC),
+        via=f"ui:{identity}" if identity else "ui",
+        outcome=RESTARTED,
+        health="skipped",
+    )
     try:
         with get_write_client() as writer:
             writer.restart_application(name)
+    except UnitOutcomeUnknownError:
+        detail = _note_restart(name, replace(entry, outcome=OUTCOME_UNKNOWN))
+        audit.record("restart", name, OUTCOME_UNKNOWN, detail=detail)
+        raise
     except UnitAPIError as error:
         audit.record("restart", name, "rejected", detail=str(error))
         raise
-    audit.record("restart", name, "restarted")
+    except UnitConnectionError as error:
+        audit.record("restart", name, "unreachable", detail=str(error))
+        raise
+    audit.record("restart", name, RESTARTED, detail=_note_restart(name, entry))
     notices.push("restarted", name=name)
     return redirect(url_for("web.dashboard"))
 

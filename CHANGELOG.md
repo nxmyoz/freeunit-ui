@@ -7,6 +7,63 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
+### Added
+
+- Deploy hooks, behind their own switch `FREEUNIT_UI_ENABLE_HOOKS` (off by default, independent
+  of writes): `POST /hooks/<hook>/restart/<application>` with `Authorization: Bearer <token>`
+  restarts an application the hook names, and nothing else. For deploy pipelines that cannot use
+  the root-owned control socket.
+  - Hooks are defined in a TOML file, `FREEUNIT_UI_HOOKS_FILE`: applications, the token's SHA-256,
+    `min_interval`, and an optional `health_url`, `health_host` and `health_timeout`. Read once at
+    start; anything unknown or malformed, or a file group or others may write, stops the start.
+  - `401` for a missing or wrong token and for an unknown hook alike, `403` outside the hook's
+    applications, `404` for an application unitd lacks, `429` with `Retry-After` within
+    `min_interval` of the application's last restart by anyone, `502` when unitd refuses, is
+    unreachable or does not answer, `405` for anything but `POST`.
+  - The optional health check is repeated until 2xx or `health_timeout`; a failure answers `503`
+    with a body that says the restart happened, so `curl -f` fails the deploy.
+  - `freeunit_ui.hooks_wsgi:application` serves hooks and `/healthz` and nothing else, for a
+    second service on a socket only a deploy group can reach; `deploy/openrc/freeunit-ui-hooks`
+    runs it. With hooks enabled the interface serves `/hooks/` too, for a remote CI through nginx.
+  - Every call, refused ones included, is an audit line with the hook, application, outcome,
+    health check, and on a UNIX socket the caller's UID; never the token.
+- `freeunit-ui hook-token [--hook NAME]` prints a fresh token once and the `token_sha256` line for
+  the hooks file, and writes the token nowhere.
+- The last restart of each application - when, by which hook or operator, how it ended - on the
+  overview and on the application's configuration page. Kept in `restarts.json` in the new
+  `FREEUNIT_UI_STATE_DIR` (by default the snapshot directory's parent), shared by every worker and
+  service under an `flock`; restarts from the overview are recorded there too.
+- `UnitRestartClient`: reads and restarts, and has no method that stores anything. Hooks get this;
+  `UnitWriteClient` now extends it.
+
+### Changed
+
+- `FREEUNIT_UI_ALLOW_TCP_CONTROL` covers hooks as well as writes; hooks refuse a TCP control
+  endpoint without it.
+- The proxy-secret and identity gate steps aside for the hook routes, which authenticate with
+  their token, and for nothing else.
+- A restart from the overview that times out or cannot reach unitd is now audited as such
+  (`outcome unknown`, `unreachable`); before, only a refusal was.
+
+### Fixed
+
+- The interface's OpenRC service bound its socket with `--umask 0007`. gunicorn
+  chowns the socket to its own user and group, so it came out
+  `srwxrwx--- freeunit-ui:freeunit-ui` and nginx could not connect. The socket
+  is now 0666 inside the `freeunit-ui:nginx` 0750 directory, which decides who
+  may connect, as for the hooks socket.
+- `FREEUNIT_UI_GUNICORN` selects the gunicorn binary for both services
+  (default `${FREEUNIT_UI_VENV}/bin/gunicorn`), so a system-wide install can use
+  `/usr/bin/gunicorn`.
+
+### Tests
+
+- Assertions that a host name occurs somewhere in a page (flagged by CodeQL as incomplete URL
+  substring sanitisation) now read the certificate table's cells and the replacement warning's
+  definition list, and compare exactly; `tests/markup.py` has the helpers.
+
 ## [0.5.0] - 2026-12-11
 
 Follows an audit of 0.4.0 against FreeUnit 1.37.3; see SECURITY.md.

@@ -59,6 +59,39 @@ If you cannot satisfy points 1, 2 and 4, do not deploy this.
 - Configuration path segments from URLs are validated, not escaped: empty and relative segments
   are rejected before a control API path is built.
 - Responses are sent with `Cache-Control: no-store`, since pages contain server configuration.
+- Deploy hooks are off by default and restart only; see below.
+
+## Deploy hooks
+
+Hooks (`FREEUNIT_UI_ENABLE_HOOKS`, off by default) let a script restart named applications with
+a bearer token. They are a second way in, with a deliberately small reach:
+
+- **What a stolen token buys:** restarting the applications its hook lists, at most once per
+  `min_interval` per application. Not reading or changing configuration, not restarting anything
+  else, not the interface: the hook routes are handed a `UnitRestartClient`, which has no method
+  that stores anything, and the hooks-only application has no other route at all. Restarting is
+  an availability risk, not a confidentiality or integrity one - which is why the limit exists.
+- **Tokens** are 256 random bits (`freeunit-ui hook-token`), one per hook, two hooks may not
+  share one. Only their SHA-256 is stored, in a file that must not be writable by group or others;
+  a token is compared by digest in constant time, and an unknown hook costs and answers exactly
+  like a wrong token (`401`), so the answer is no oracle for hook names. The digest of an empty
+  token is refused, so a missing header can never match.
+- **Authentication is the token alone.** Hook routes are exempt from the proxy secret, the
+  identity header and CSRF - they take no cookie and set none - and the exemption covers the hook
+  blueprint's routes and unmatched paths under `/hooks/`, nothing else; a test asserts no other
+  route lives there. An identity header on a hook request is ignored, never logged as who.
+- **Reach.** Locally, the hooks service's socket sits in a directory only the deploy group can
+  enter; remotely, nginx should pass on `/hooks/` alone, from the CI's addresses only. Enabling
+  hooks requires a UNIX control socket unless `FREEUNIT_UI_ALLOW_TCP_CONTROL` is set, as writes
+  do: on TCP every local process can already restart anything.
+- **Rate limit.** Per application, across every worker and both services (an `flock`ed state
+  file), counting restarts from the overview too. A state that cannot be locked refuses the
+  restart rather than skipping the limit.
+- **Audit.** Every call, refused ones included, is a line on `freeunit_ui.audit` with the hook,
+  application, outcome, health check, remote address, and the peer's UID on a UNIX socket as the
+  kernel reports it. Never the token or its digest. Caller-chosen names are length-bounded there.
+- **Health check.** It requests a URL from the hooks file, which only root writes; it ignores
+  proxy variables, follows no redirect, and never reads the response body.
 
 ## What has been reviewed
 

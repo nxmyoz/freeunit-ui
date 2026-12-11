@@ -1,34 +1,52 @@
-"""Application factory."""
+"""Application factories: the interface, and the hooks-only application."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from flask import Flask
+from flask import Flask, jsonify
+from werkzeug.exceptions import HTTPException
 
 from . import audit
+from . import hooks as hook_definitions
 from .extensions import (
     CLIENT_FACTORY_KEY,
+    HOOKS_KEY,
+    PROBER_KEY,
+    RESTART_CLIENT_FACTORY_KEY,
+    RESTART_LOG_KEY,
     SETTINGS_KEY,
     SNAPSHOT_STORE_KEY,
     WRITE_CLIENT_FACTORY_KEY,
 )
+from .probe import make_prober
+from .restarts import RestartLog
 from .security import register_security_headers
-from .settings import Settings
+from .settings import ConfigurationError, Settings
 from .snapshots import SnapshotStore
-from .unit import UnitClient, UnitWriteClient
+from .unit import UnitClient, UnitRestartClient, UnitWriteClient
 from .web import bp as web_bp
 from .web.auth import current_identity, register_auth
+from .web.hooks import bp as hooks_bp
 from .web.writes import bp as writes_bp
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from werkzeug.wrappers import Response
+
+    from .probe import Prober
+
+#: Largest request the hooks-only application accepts. Hooks take no body.
+_HOOKS_MAX_BODY = 1024
 
 
 def create_app(
     settings: Settings | None = None,
     client_factory: Callable[[], UnitClient] | None = None,
     write_client_factory: Callable[[], UnitWriteClient] | None = None,
+    restart_client_factory: Callable[[], UnitRestartClient] | None = None,
+    prober: Prober | None = None,
 ) -> Flask:
     """Build the Flask application.
 
@@ -42,9 +60,16 @@ def create_app(
             consulted when ``settings.enable_writes`` is set. Separate from
             ``client_factory`` so that the read path cannot be handed a client
             that is able to write.
+        restart_client_factory: Callable returning a client that can restart
+            applications and nothing else, for deploy hooks. Only consulted
+            when ``settings.enable_hooks`` is set.
+        prober: Runs a hook's health check after a restart; injected by tests.
 
     Returns:
         A configured Flask application.
+
+    Raises:
+        ConfigurationError: Hooks are enabled and the hooks file is invalid.
     """
     resolved = settings or Settings()
     # Templates and static assets live with the web layer they belong to.
@@ -61,6 +86,7 @@ def create_app(
         return UnitClient.connect(resolved.control, timeout=resolved.timeout)
 
     app.extensions[CLIENT_FACTORY_KEY] = client_factory or default_factory
+    app.extensions[RESTART_LOG_KEY] = RestartLog(resolved.restart_state_dir)
 
     @app.context_processor
     def _template_globals() -> dict[str, object]:
@@ -73,8 +99,88 @@ def create_app(
 
     if resolved.enable_writes:
         _enable_writes(app, resolved, write_client_factory)
+    if resolved.enable_hooks:
+        _enable_hooks(app, resolved, restart_client_factory, prober)
 
     return app
+
+
+def create_hooks_app(
+    settings: Settings | None = None,
+    restart_client_factory: Callable[[], UnitRestartClient] | None = None,
+    prober: Prober | None = None,
+) -> Flask:
+    """Build the application that serves deploy hooks and nothing else.
+
+    For a second WSGI process on its own UNIX socket, reachable by deploy
+    accounts: ``POST /hooks/<hook>/restart/<application>`` and ``GET /healthz``
+    exist; every other path is a 404, with no templates, static files, session
+    or identity gate behind it. See docs/deployment.md.
+
+    Args:
+        settings: Configuration to use. Read from the environment when omitted.
+        restart_client_factory: As for :func:`create_app`.
+        prober: As for :func:`create_app`.
+
+    Raises:
+        ConfigurationError: Hooks are not enabled, or the hooks file is invalid.
+    """
+    resolved = settings or Settings()
+    if not resolved.enable_hooks:
+        msg = (
+            "freeunit_ui.hooks_wsgi serves deploy hooks only, and FREEUNIT_UI_ENABLE_HOOKS "
+            "is not set. Set it, and FREEUNIT_UI_HOOKS_FILE, for this service."
+        )
+        raise ConfigurationError(msg)
+    app = Flask(__name__, static_folder=None, template_folder=None)
+    app.config[SETTINGS_KEY] = resolved
+    app.config["MAX_CONTENT_LENGTH"] = _HOOKS_MAX_BODY
+    app.extensions[RESTART_LOG_KEY] = RestartLog(resolved.restart_state_dir)
+    register_security_headers(app)
+    _enable_hooks(app, resolved, restart_client_factory, prober)
+
+    @app.get("/healthz")
+    def healthz() -> tuple[str, int, dict[str, str]]:
+        """Liveness probe that does not touch the control socket."""
+        return "ok\n", 200, {"Content-Type": "text/plain; charset=utf-8"}
+
+    def as_json(error: HTTPException) -> Response:
+        """Answer every HTTP error in JSON; there is no page to render here."""
+        response = jsonify({"error": error.description})
+        response.status_code = error.code or 500
+        for name, value in error.get_headers():
+            if name.lower() != "content-type":
+                response.headers[name] = value
+        return response
+
+    # Registered after the hooks blueprint, whose 404 and 405 handlers only
+    # answer in JSON under /hooks/ because the main interface renders pages.
+    for code in (404, 405):
+        app.register_error_handler(code, as_json)
+    app.register_error_handler(HTTPException, as_json)
+    return app
+
+
+def _enable_hooks(
+    app: Flask,
+    settings: Settings,
+    restart_client_factory: Callable[[], UnitRestartClient] | None,
+    prober: Prober | None,
+) -> None:
+    """Load the hooks file and register the hook routes.
+
+    The file is read here, once: an invalid one raises, so the WSGI server
+    fails to load the application rather than serving hooks nobody meant.
+    """
+    app.extensions[HOOKS_KEY] = hook_definitions.load(settings.hooks_file)
+
+    def default_restart_factory() -> UnitRestartClient:
+        return UnitRestartClient.connect(settings.control, timeout=settings.timeout)
+
+    app.extensions[RESTART_CLIENT_FACTORY_KEY] = restart_client_factory or default_restart_factory
+    app.extensions[PROBER_KEY] = prober or make_prober()
+    audit.configure()
+    app.register_blueprint(hooks_bp)
 
 
 def _enable_writes(

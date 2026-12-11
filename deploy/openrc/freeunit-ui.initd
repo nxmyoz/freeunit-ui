@@ -8,12 +8,17 @@ name="freeunit-ui"
 description="Web interface for the FreeUnit control API"
 
 : "${FREEUNIT_UI_VENV:=/opt/freeunit-ui/venv}"
+: "${FREEUNIT_UI_GUNICORN:=${FREEUNIT_UI_VENV}/bin/gunicorn}"
 : "${FREEUNIT_UI_SOCKET:=/run/freeunit-ui/ui.sock}"
 : "${FREEUNIT_UI_WORKERS:=2}"
 : "${FREEUNIT_UI_LOG:=/var/log/freeunit-ui.log}"
 
-command="${FREEUNIT_UI_VENV}/bin/gunicorn"
-command_args="--bind unix:${FREEUNIT_UI_SOCKET} --umask 0007 --workers ${FREEUNIT_UI_WORKERS} --error-logfile -"
+command="${FREEUNIT_UI_GUNICORN}"
+# --umask 0111: the socket is srw-rw-rw-; who may connect is decided by its
+# directory (freeunit-ui:nginx 0750, see start_pre). gunicorn chowns the socket
+# to its own user and group after binding, so a 0770 socket would have shut
+# nginx out.
+command_args="--bind unix:${FREEUNIT_UI_SOCKET} --umask 0111 --workers ${FREEUNIT_UI_WORKERS} --error-logfile -"
 command_user="freeunit-ui:freeunit-ui"
 supervisor="supervise-daemon"
 output_log="${FREEUNIT_UI_LOG}"
@@ -31,7 +36,7 @@ start_pre() {
 	local var value
 	for var in $(set | sed -n 's/^\(FREEUNIT_UI_[A-Z_]*\)=.*/\1/p'); do
 		case "${var}" in
-			FREEUNIT_UI_VENV|FREEUNIT_UI_SOCKET|FREEUNIT_UI_WORKERS|FREEUNIT_UI_LOG)
+			FREEUNIT_UI_VENV|FREEUNIT_UI_GUNICORN|FREEUNIT_UI_SOCKET|FREEUNIT_UI_WORKERS|FREEUNIT_UI_LOG)
 				continue ;;
 			FREEUNIT_UI_SECRET_KEY|FREEUNIT_UI_PROXY_SECRET)
 				eerror "${var} would be visible in the process list; use ${var}_FILE"

@@ -306,6 +306,19 @@ tbody tr:last-child th, tbody tr:last-child td { border-bottom: 0; }
 td.warn { background: var(--warn-bg); color: var(--warn-text); font-weight: 600; }
 td.bad  { background: var(--bad-bg);  color: var(--bad-text);  font-weight: 600; }
 
+/* Last restart: when, then who and how it ended on a second, quieter line. */
+td.last-restart { white-space: nowrap; }
+td.last-restart .via {
+  display: block;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+td.last-restart.bad .via { color: inherit; }
+p.last-restart { font-size: 0.875rem; color: var(--muted); }
+p.last-restart.bad-box { color: var(--bad-text); }
+
 .empty, .hint { color: var(--muted); }
 .hint { font-size: 0.875rem; }
 

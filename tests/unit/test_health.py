@@ -68,12 +68,12 @@ def test_module_matching_follows_unitd(app_type: str, loaded: bool) -> None:
 def test_missing_modules_names_each_application() -> None:
     config = {
         "applications": {
-            "redmine": {"type": "ruby 4.0"},
+            "tracker": {"type": "ruby 4.0"},
             "blog": {"type": "python 3.14"},
             "broken": "not an object",
         }
     }
-    assert missing_modules(config, MODULES) == [("redmine", "ruby 4.0")]
+    assert missing_modules(config, MODULES) == [("tracker", "ruby 4.0")]
 
 
 def test_nothing_is_concluded_when_the_server_reports_no_modules() -> None:

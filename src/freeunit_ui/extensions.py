@@ -6,16 +6,19 @@ web layer does not import the application factory, which would be a cycle.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from flask import current_app
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from .hooks import HookSet
+    from .probe import Prober
+    from .restarts import RestartLog
     from .settings import Settings
     from .snapshots import SnapshotStore
-    from .unit import UnitClient, UnitWriteClient
+    from .unit import UnitClient, UnitRestartClient, UnitWriteClient
 
 #: Key under which the control API client factory is stored on ``app.extensions``.
 CLIENT_FACTORY_KEY = "freeunit_ui.client_factory"
@@ -25,6 +28,18 @@ WRITE_CLIENT_FACTORY_KEY = "freeunit_ui.write_client_factory"
 
 #: Key under which the snapshot store is stored, when writes are enabled.
 SNAPSHOT_STORE_KEY = "freeunit_ui.snapshots"
+
+#: Key under which the restart-only client factory is stored, when hooks are enabled.
+RESTART_CLIENT_FACTORY_KEY = "freeunit_ui.restart_client_factory"
+
+#: Key under which the hook definitions are stored, when hooks are enabled.
+HOOKS_KEY = "freeunit_ui.hooks"
+
+#: Key under which the health prober is stored, when hooks are enabled.
+PROBER_KEY = "freeunit_ui.prober"
+
+#: Key under which the restart state is stored; always present.
+RESTART_LOG_KEY = "freeunit_ui.restarts"
 
 #: Key under which the resolved settings are stored in ``app.config``.
 SETTINGS_KEY = "SETTINGS"
@@ -70,3 +85,47 @@ def get_snapshots() -> SnapshotStore:
         msg = "Writes are disabled; no snapshot store is configured."
         raise RuntimeError(msg)
     return store
+
+
+def get_restart_log() -> RestartLog:
+    """Return the shared record of the last restart of each application."""
+    log: RestartLog = current_app.extensions[RESTART_LOG_KEY]
+    return log
+
+
+def _hooks_part(key: str) -> Any:
+    value = current_app.extensions.get(key)
+    if value is None:
+        msg = "Hooks are disabled; nothing for them is configured."
+        raise RuntimeError(msg)
+    return value
+
+
+def get_hooks() -> HookSet:
+    """Return the hook definitions.
+
+    Raises:
+        RuntimeError: Hooks are disabled, so none were loaded.
+    """
+    hooks: HookSet = _hooks_part(HOOKS_KEY)
+    return hooks
+
+
+def get_restart_client() -> UnitRestartClient:
+    """Build a client that can read and restart applications, and nothing else.
+
+    Raises:
+        RuntimeError: Hooks are disabled.
+    """
+    factory: Callable[[], UnitRestartClient] = _hooks_part(RESTART_CLIENT_FACTORY_KEY)
+    return factory()
+
+
+def get_prober() -> Prober:
+    """Return the health prober hooks run after a restart.
+
+    Raises:
+        RuntimeError: Hooks are disabled.
+    """
+    prober: Prober = _hooks_part(PROBER_KEY)
+    return prober

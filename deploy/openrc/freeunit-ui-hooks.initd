@@ -1,0 +1,61 @@
+#!/sbin/openrc-run
+# freeunit-ui's deploy hooks under gunicorn: POST /hooks/<hook>/restart/<app>
+# and /healthz, nothing else, on a UNIX socket that deploy accounts may reach
+# without reaching the interface. Settings come from
+# /etc/conf.d/freeunit-ui-hooks (FREEUNIT_UI_* variables) and are handed to
+# gunicorn's workers with --env, as for the freeunit-ui service.
+#
+# Who may connect is decided by the socket's directory: it belongs to the
+# group named in FREEUNIT_UI_HOOKS_GROUP, mode 0750, so only that group (and
+# root) can reach the socket inside. gunicorn chowns its socket to its own
+# user and group after binding, so the socket's own mode cannot carry the
+# deploy group; the directory can. The token in each request is checked
+# regardless.
+
+name="freeunit-ui-hooks"
+description="Deploy hooks for the FreeUnit control API (restart only)"
+
+: "${FREEUNIT_UI_VENV:=/opt/freeunit-ui/venv}"
+: "${FREEUNIT_UI_GUNICORN:=${FREEUNIT_UI_VENV}/bin/gunicorn}"
+: "${FREEUNIT_UI_HOOKS_SOCKET:=/run/freeunit-ui-hooks/hooks.sock}"
+: "${FREEUNIT_UI_HOOKS_GROUP:=deployers}"
+: "${FREEUNIT_UI_WORKERS:=2}"
+: "${FREEUNIT_UI_LOG:=/var/log/freeunit-ui-hooks.log}"
+
+command="${FREEUNIT_UI_GUNICORN}"
+# --umask 0111: the socket is srw-rw-rw-, reachable only through the 0750
+# directory. --timeout 120: a hook waits for its health check (at most 60 s)
+# and for unitd (FREEUNIT_UI_TIMEOUT), and gunicorn's default of 30 s would
+# kill the worker in the middle of one.
+command_args="--bind unix:${FREEUNIT_UI_HOOKS_SOCKET} --umask 0111 --timeout 120 --workers ${FREEUNIT_UI_WORKERS} --error-logfile -"
+command_user="freeunit-ui:freeunit-ui"
+supervisor="supervise-daemon"
+output_log="${FREEUNIT_UI_LOG}"
+error_log="${FREEUNIT_UI_LOG}"
+
+depend() {
+	need net freeunit
+}
+
+start_pre() {
+	if ! getent group "${FREEUNIT_UI_HOOKS_GROUP}" >/dev/null; then
+		eerror "Group ${FREEUNIT_UI_HOOKS_GROUP} does not exist (FREEUNIT_UI_HOOKS_GROUP)"
+		return 1
+	fi
+	checkpath -d -o "freeunit-ui:${FREEUNIT_UI_HOOKS_GROUP}" -m 0750 "${FREEUNIT_UI_HOOKS_SOCKET%/*}"
+	checkpath -f -o freeunit-ui:freeunit-ui -m 0600 "${FREEUNIT_UI_LOG}"
+
+	local var value
+	for var in $(set | sed -n 's/^\(FREEUNIT_UI_[A-Z_]*\)=.*/\1/p'); do
+		case "${var}" in
+			FREEUNIT_UI_VENV|FREEUNIT_UI_GUNICORN|FREEUNIT_UI_HOOKS_SOCKET|FREEUNIT_UI_HOOKS_GROUP|FREEUNIT_UI_WORKERS|FREEUNIT_UI_LOG)
+				continue ;;
+			FREEUNIT_UI_SECRET_KEY|FREEUNIT_UI_PROXY_SECRET)
+				eerror "${var} would be visible in the process list; use ${var}_FILE"
+				return 1 ;;
+		esac
+		eval "value=\${${var}}"
+		[ -n "${value}" ] && command_args="${command_args} --env ${var}=${value}"
+	done
+	command_args="${command_args} freeunit_ui.hooks_wsgi:application"
+}

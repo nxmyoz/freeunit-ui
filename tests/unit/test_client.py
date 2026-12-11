@@ -12,6 +12,7 @@ from freeunit_ui.unit import (
     UnitClient,
     UnitConnectionError,
     UnitError,
+    UnitRestartClient,
     UnitWriteClient,
 )
 from freeunit_ui.unit.errors import UnitOutcomeUnknownError
@@ -281,3 +282,39 @@ def test_a_refused_connection_is_plainly_unreachable() -> None:
     with _write_client(handler) as client, pytest.raises(UnitConnectionError) as caught:
         client.put_json("/config", {})
     assert not isinstance(caught.value, UnitOutcomeUnknownError)
+
+
+# --- the restart-only client --------------------------------------------------
+
+
+def test_the_restart_client_cannot_write() -> None:
+    # Deploy hooks are handed this class: restart, and nothing that stores.
+    assert hasattr(UnitRestartClient, "restart_application")
+    for method in ("put_json", "put_certificate", "_send"):
+        assert not hasattr(UnitRestartClient, method)
+    assert issubclass(UnitWriteClient, UnitRestartClient)
+
+
+def test_application_exists() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.raw_path.decode())
+        if request.url.path == "/config/applications/blog":
+            return httpx.Response(200, json={"type": "python"})
+        if request.url.path == "/config/applications/broken":
+            return httpx.Response(500, json={"error": "Internal error."})
+        return httpx.Response(404, json={"error": "Value doesn't exist."})
+
+    client = UnitRestartClient(
+        httpx.Client(transport=httpx.MockTransport(handler), base_url="http://u")
+    )
+    with client:
+        assert client.application_exists("blog")
+        assert not client.application_exists("shop")
+        assert not client.application_exists("a/b")
+        with pytest.raises(UnitAPIError):
+            client.application_exists("broken")
+        with pytest.raises(UnitError):
+            client.application_exists("..")
+    assert seen[2] == "/config/applications/a%2Fb"

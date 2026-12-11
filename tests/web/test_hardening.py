@@ -40,20 +40,20 @@ def test_a_request_without_the_proxy_secret_is_refused() -> None:
     # A local process connecting to the socket directly can set any identity;
     # it cannot know the secret nginx adds.
     with _gated().test_client() as client:
-        response = client.get("/", headers={IDENTITY_HEADER: "vd"})
+        response = client.get("/", headers={IDENTITY_HEADER: "alice"})
     assert response.status_code == 401
     assert "proxy secret" in response.get_data(as_text=True)
 
 
 def test_a_wrong_proxy_secret_is_refused() -> None:
     with _gated().test_client() as client:
-        headers = {IDENTITY_HEADER: "vd", PROXY_HEADER: "x" * 40}
+        headers = {IDENTITY_HEADER: "alice", PROXY_HEADER: "x" * 40}
         assert client.get("/", headers=headers).status_code == 401
 
 
 def test_a_non_ascii_proxy_secret_is_a_mismatch_not_a_crash() -> None:
     with _gated().test_client() as client:
-        headers = {IDENTITY_HEADER: "vd", PROXY_HEADER: "pä" * 20}
+        headers = {IDENTITY_HEADER: "alice", PROXY_HEADER: "pä" * 20}
         assert client.get("/", headers=headers).status_code == 401
 
 
@@ -128,7 +128,7 @@ def _run_main(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> dict[str,
         seen.update(kwargs)
 
     monkeypatch.setattr("flask.Flask.run", fake_run)
-    entrypoint.main()
+    entrypoint.main([])
     return seen
 
 

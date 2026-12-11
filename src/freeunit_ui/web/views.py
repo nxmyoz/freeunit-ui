@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from flask import Blueprint, render_template
 
-from freeunit_ui.extensions import get_client, get_settings, get_snapshots
+from freeunit_ui.extensions import get_client, get_restart_log, get_settings, get_snapshots
 from freeunit_ui.health import ConfigAlarm, config_alarm, missing_modules
 from freeunit_ui.redact import redact
 from freeunit_ui.references import analyse
@@ -117,8 +117,13 @@ def dashboard() -> str:
 
     newest, newest_document = newest_snapshot()
     restarted = notices.pop("restarted")
+    restarts = get_restart_log().read()
     return render_template(
         "dashboard.html",
+        restarts=restarts,
+        # Shown wherever something here can restart, and wherever something
+        # else (the hooks service, say) has: the state is shared.
+        show_restarts=settings.enable_writes or settings.enable_hooks or bool(restarts),
         status=status,
         certificate_count=len(certificates),
         expiring=expiring,
@@ -158,8 +163,10 @@ def config(subpath: str = "") -> str:
             undo = None
     shown = redact(segments, payload)
     document, truncated = _pretty(shown, limit=settings.max_render_chars)
+    is_application = len(segments) == 2 and segments[0] == "applications"
     return render_template(
         "config.html",
+        last_restart=get_restart_log().read().get(segments[1]) if is_application else None,
         segments=segments,
         crumbs=breadcrumbs(segments),
         children=children,

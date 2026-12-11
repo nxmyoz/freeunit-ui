@@ -113,3 +113,43 @@ def test_an_empty_secret_file_is_refused(tmp_path: Path) -> None:
     empty.write_text("\n")
     with pytest.raises(ConfigurationError, match="is empty"):
         Settings(proxy_secret_file=empty)
+
+
+# --- deploy hooks -------------------------------------------------------------
+
+
+def test_hooks_without_a_file_are_refused() -> None:
+    with pytest.raises(ConfigurationError, match="HOOKS_FILE"):
+        Settings(enable_hooks=True)
+
+
+def test_hooks_over_tcp_control_are_refused(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="TCP control"):
+        Settings(enable_hooks=True, hooks_file=tmp_path / "h", control="http://127.0.0.1:8100")
+
+
+def test_hooks_over_tcp_control_can_be_accepted_explicitly(tmp_path: Path) -> None:
+    settings = Settings(
+        enable_hooks=True,
+        hooks_file=tmp_path / "h",
+        control="http://127.0.0.1:8100",
+        allow_tcp_control=True,
+    )
+    assert settings.enable_hooks
+
+
+def test_hooks_need_none_of_the_write_gates(tmp_path: Path) -> None:
+    # The token is the authentication: no proxy, secret or signing key involved.
+    settings = Settings(enable_hooks=True, hooks_file=tmp_path / "h")
+    assert settings.enable_hooks
+    assert not settings.enable_writes
+
+
+def test_a_hooks_file_alone_enables_nothing(tmp_path: Path) -> None:
+    assert not Settings(hooks_file=tmp_path / "h").enable_hooks
+
+
+def test_the_state_dir_follows_the_snapshot_dir(tmp_path: Path) -> None:
+    assert Settings().restart_state_dir == Path("/var/lib/freeunit-ui")
+    assert Settings(snapshot_dir=tmp_path / "snaps").restart_state_dir == tmp_path
+    assert Settings(state_dir=tmp_path / "state").restart_state_dir == tmp_path / "state"

@@ -9,7 +9,11 @@ freeunit_ui/
   security.py      response hardening
   app.py           application factory
   wsgi.py          the freeunit_ui.wsgi:application entry point
-  audit.py         one JSON line per write attempt, on the freeunit_ui.audit logger
+  hooks_wsgi.py    freeunit_ui.hooks_wsgi:application, deploy hooks and nothing else
+  audit.py         one JSON line per write attempt and hook call, on the freeunit_ui.audit logger
+  hooks.py         the hooks file: which token may restart which applications
+  restarts.py      the last restart of each application, shared by every process
+  probe.py         the health check after a hook restarted an application
   health.py        a configuration unitd fell back to, and missing language modules
   redact.py        hiding application environment values on read pages
   unit/            control API client - knows nothing about Flask
@@ -28,6 +32,7 @@ freeunit_ui/
   web/             HTTP layer - knows nothing about sockets
     views.py       read endpoints
     writes.py      mutating endpoints, registered only when writes are enabled
+    hooks.py       POST /hooks/<hook>/restart/<app>, registered only when hooks are enabled
     forms.py       the guided editor, merging typed input back into the document
     auth.py        proxy secret, identity and allow-list from the reverse proxy
     csrf.py        token issue and validation for the write forms
@@ -94,7 +99,8 @@ at a part boundary).
 
 ## Audit trail
 
-Every write attempt - applied, rejected, conflicting, or of unknown outcome - is one JSON line on
+Every write attempt and every hook call - applied, rejected, conflicting, refused, or of unknown
+outcome - is one JSON line on
 the `freeunit_ui.audit` logger: who (as the proxy asserted), from where, what, the snapshot taken
 before it, and the SHA-256 of the document, never the document itself. Snapshots record the same
 outcome in their `.meta.json`, but snapshots are pruned; the log is wherever the host sends standard
@@ -108,6 +114,26 @@ it capable of writing. Nobody has to remember not to call a method that was neve
 
 `create_app` takes the read and write factories separately for the same reason: it is not possible
 to accidentally hand the read path something that can write.
+
+Deploy hooks get a third class between the two. `UnitRestartClient` can read and restart an
+application, and `UnitWriteClient` extends it with the methods that store. The generic "send this
+request" helper they share is a module function rather than a method, so no class carries a way
+to issue an arbitrary request: a hook's client restarts, by construction.
+
+## Deploy hooks
+
+`hooks.py` parses the hooks file once, at start, and refuses anything it does not fully
+understand. `web/hooks.py` is the route, in a blueprint registered only with hooks enabled - on
+the interface, and as the whole of `create_hooks_app`, which has no static folder, no templates
+and no other route. The proxy-secret and identity gate in `web/auth.py` steps aside for that
+blueprint's routes (and for unmatched paths under `/hooks/`, so a wrong method gets its 405);
+CSRF is per view, and the hook view takes no session at all.
+
+The rate limit needs state every process agrees on: gunicorn workers, and the interface and the
+hooks service, which may both restart the same application. `restarts.py` keeps it in one JSON
+file, read and written under an `flock`, replaced atomically, so the check and the restart it
+guards happen under one lock. The health check runs after the lock is released and fills in its
+result afterwards, unless a newer restart replaced the entry in the meantime.
 
 ## The bundled specification
 

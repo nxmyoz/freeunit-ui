@@ -10,6 +10,11 @@ shared secret proving a request really came through that proxy
 (``proxy_secret``), a stable signing key, and a UNIX control socket - over TCP,
 unitd checks nobody's credentials, so every local process could already do
 what this interface would be guarding.
+
+Deploy hooks (``enable_hooks``) are a separate switch with gates of their own: a
+hooks file naming who may restart what, and the same UNIX control socket rule.
+They restart applications and nothing else, so they need neither the proxy nor
+the signing key - the token in each request is the authentication.
 """
 
 from __future__ import annotations
@@ -66,7 +71,7 @@ class Settings(BaseSettings):
     allow_tcp_control: bool = Field(
         default=False,
         description=(
-            "Permit writes over a TCP control endpoint. Off by default: unitd checks "
+            "Permit writes and hooks over a TCP control endpoint. Off by default: unitd checks "
             "peer credentials only on a UNIX socket, so on TCP this interface would "
             "be guarding a door every local process can already walk through."
         ),
@@ -187,6 +192,31 @@ class Settings(BaseSettings):
     snapshot_keep: int = Field(
         default=50, ge=1, description="Number of snapshots to retain before pruning."
     )
+    state_dir: Path | None = Field(
+        default=None,
+        description=(
+            "Where small runtime state is kept: the last restart of each application, "
+            "shared by every worker and by the hooks service. Defaults to the parent of "
+            "snapshot_dir, /var/lib/freeunit-ui. Every process of one installation must "
+            "agree on it, or the rate limit and the 'Last restart' column disagree."
+        ),
+    )
+    enable_hooks: bool = Field(
+        default=False,
+        description=(
+            "Serve deploy hooks: POST /hooks/<hook>/restart/<application> with a bearer "
+            "token, for scripts that may restart named applications and nothing else. "
+            "Independent of enable_writes; requires hooks_file."
+        ),
+    )
+    hooks_file: Path | None = Field(
+        default=None,
+        description=(
+            "TOML file defining the hooks: which applications each may restart, the "
+            "SHA-256 of its token, its rate limit and optional health check. Read once "
+            "at start; an invalid file stops the interface from starting."
+        ),
+    )
     shrink_alarm_ratio: float = Field(
         default=0.25,
         gt=0,
@@ -223,6 +253,11 @@ class Settings(BaseSettings):
     def control_is_tcp(self) -> bool:
         """Whether the control endpoint is TCP, where unitd checks no credentials."""
         return is_tcp_control(self.control)
+
+    @property
+    def restart_state_dir(self) -> Path:
+        """Directory holding the restart state; ``state_dir`` or the snapshot directory's parent."""
+        return self.state_dir or self.snapshot_dir.parent
 
     @model_validator(mode="after")
     def _require_auth_needs_a_header(self) -> Settings:
@@ -283,6 +318,34 @@ class Settings(BaseSettings):
                 "so every local process can already reconfigure FreeUnit there. Move "
                 "unitd's control to a UNIX socket (NXT_CONTROL=unix:/run/freeunit.sock), "
                 "or set FREEUNIT_UI_ALLOW_TCP_CONTROL=true to accept that."
+            )
+            raise ConfigurationError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _hooks_require_a_file_and_a_unix_socket(self) -> Settings:
+        """Refuse hooks that define nobody, or that would sit on an unguarded control API.
+
+        The file is parsed when the application is built; here it only has to be
+        named. The TCP rule is the one writes follow, for the same reason: on a
+        TCP control endpoint every local process can already restart anything,
+        so a token in front of it would protect nothing.
+        """
+        if not self.enable_hooks:
+            return self
+        if self.hooks_file is None:
+            msg = (
+                "FREEUNIT_UI_ENABLE_HOOKS requires FREEUNIT_UI_HOOKS_FILE, the TOML file "
+                "naming each hook, the applications it may restart and its token's SHA-256. "
+                "Create a token with: freeunit-ui hook-token --hook NAME"
+            )
+            raise ConfigurationError(msg)
+        if self.control_is_tcp and not self.allow_tcp_control:
+            msg = (
+                f"FREEUNIT_UI_ENABLE_HOOKS refuses the TCP control endpoint {self.control}: "
+                "unitd checks peer credentials only on a UNIX socket, so every local process "
+                "can already restart any application there. Move unitd's control to a UNIX "
+                "socket, or set FREEUNIT_UI_ALLOW_TCP_CONTROL=true to accept that."
             )
             raise ConfigurationError(msg)
         return self

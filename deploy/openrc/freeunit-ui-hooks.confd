@@ -1,0 +1,24 @@
+# /etc/conf.d/freeunit-ui-hooks
+
+# Where the service runs from (see docs/deployment.md, "Deploy hooks").
+#FREEUNIT_UI_VENV="/opt/freeunit-ui/venv"
+# gunicorn to run; default ${FREEUNIT_UI_VENV}/bin/gunicorn. A distribution
+# package with a system-wide install sets /usr/bin/gunicorn here.
+#FREEUNIT_UI_GUNICORN="/opt/freeunit-ui/venv/bin/gunicorn"
+#FREEUNIT_UI_HOOKS_SOCKET="/run/freeunit-ui-hooks/hooks.sock"
+#FREEUNIT_UI_WORKERS="2"
+#FREEUNIT_UI_LOG="/var/log/freeunit-ui-hooks.log"
+
+# Members of this group may connect to the hooks socket; nobody else can reach
+# it. They still need a hook's token to restart anything.
+FREEUNIT_UI_HOOKS_GROUP="deployers"
+
+# The application. A UNIX control socket: on TCP, unitd checks nobody.
+FREEUNIT_UI_CONTROL="/run/freeunit.sock"
+
+FREEUNIT_UI_ENABLE_HOOKS="true"
+FREEUNIT_UI_HOOKS_FILE="/etc/freeunit-ui/hooks.toml"
+
+# Must be the same directory the freeunit-ui service uses, so both see the same
+# last restart of each application: for the rate limit, and for the overview.
+FREEUNIT_UI_STATE_DIR="/var/lib/freeunit-ui"

@@ -15,6 +15,10 @@ not negotiable in review:
    check the baseline digest, snapshot before applying, record the outcome with `audit.record`,
    and carry any banner it shows through `web/notices.py`, never the query string. Do not add a
    mutating route that skips one of those, and do not put write methods on `UnitClient`.
+   Deploy hooks are the one other way to change something, and their rails are as fixed:
+   restart only, through `UnitRestartClient`, registered only when `enable_hooks` is set, token
+   checked, rate limited, audited. Do not give a hook a second operation, nor
+   `UnitRestartClient` a method that stores.
 
 ## Development setup
 
