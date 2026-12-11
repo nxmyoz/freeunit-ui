@@ -161,12 +161,13 @@ A deploy pipeline usually ends with a restart of its application, and on a host 
 socket belongs to root, the account running the pipeline cannot send that request to unitd any
 more. Deploy hooks give such an account one narrow, permanent, audited permission: restart the
 applications its hook names. Not reconfigure them, not read the configuration, not restart
-anything else.
+anything else. A hook with `deploy = true` may also ask for one of its applications to be deployed
+at a git ref - which this interface does not do itself, see [Deploy requests](#deploy-requests).
 
 There are two ways in, and you can use either or both:
 
 - **A local socket**, `/run/freeunit-ui-hooks/hooks.sock`, served by a second service running
-  `freeunit_ui.hooks_wsgi:application`. That application has the hook route and `/healthz` and
+  `freeunit_ui.hooks_wsgi:application`. That application has the hook routes and `/healthz` and
   nothing else - no pages, no static files - and only members of one group can reach its socket.
   For a CI runner or a person on the same host.
 - **HTTPS through nginx** to the interface itself, which serves `/hooks/` when
@@ -190,6 +191,7 @@ health_host = "shop.example.org"               # optional Host header for that r
 health_timeout = 20              # seconds the check keeps trying (default 20, at most 60)
 # health_socket = "/run/freeunit/apps/shop.sock"  # optional: ask over this UNIX socket instead
 #                                                 # (then health_url = "http://localhost/...")
+# deploy = true                  # optional: may also request deploys (default false)
 
 [hooks.blog-deploy]
 applications = ["blog", "blog-worker"]
@@ -205,6 +207,7 @@ token_sha256 = "<64 hex digits>"
 | `health_host` | no | `Host` header for that request; needs `health_url` |
 | `health_socket` | no | Absolute path of the UNIX socket to ask `health_url` over instead of TCP; needs `health_url`, which must then be `http://localhost/<path>` |
 | `health_timeout` | no | Seconds the check keeps trying (default 20, at most 60) |
+| `deploy` | no | `true` lets the hook request deploys of its applications as well (default `false`); `min_interval` then also spaces deploy requests of one application, counted separately from restarts |
 
 It is read once, when the service starts. Anything wrong in it - an unknown key, a malformed
 digest, an empty application list, two hooks sharing a token, a file group or others may write -
@@ -378,7 +381,7 @@ server {
     ssl_certificate_key /etc/ssl/private/deploy.key;
 
     underscores_in_headers off;
-    # Hooks take no body.
+    # A restart takes no body; a deploy request, {"ref": ...}, a few dozen bytes.
     client_max_body_size 1k;
 
     location /hooks/ {
@@ -394,8 +397,6 @@ server {
         # their token, and an empty value drops whatever the client sent.
         proxy_set_header X-Forwarded-User           "";
         proxy_set_header X-FreeUnit-UI-Proxy-Secret "";
-        proxy_pass_request_body off;
-        proxy_set_header Content-Length "";
         # A hook waits for its health check.
         proxy_read_timeout 90s;
         # Never cache; the application also answers Cache-Control: no-store.
@@ -452,6 +453,216 @@ deploy account on the hooks socket, nginx's user through nginx (whose access log
 address). A refused call has `"who": null` and the hook as the caller named it. The token, and its
 digest, are never logged.
 
+Deploy requests are `"action": "deploy"`, with the ref and the request id; every status poll is
+`"action": "deploy-status"`, whose outcome is the state it answered (`queued`, `running`,
+`succeeded`...) or why it did not (`unknown request`):
+
+```json
+{"action": "deploy", "hook": "shop-ci", "id": "3f6c0e8a9b1d4c2e8f7a6b5c4d3e2f10", "outcome": "requested", "peer_uid": 1003, "ref": "refs/tags/v1.2.3", "remote": "", "target": "shop", "via": "hook", "who": "hook:shop-ci"}
+```
+
+## Deploy requests
+
+A deploy is more than a restart: fetch, check out a ref, install, migrate, then restart. This
+interface does none of it. It is root-equivalent towards unitd, but it must not become a way to
+run code on the host, so a hook with `deploy = true` may only **ask**: it writes a small request
+file into a spool directory, and a separate service, running as root and not part of this project
+(called the *deploy queue* here), checks that request against its own rules, resolves the ref in
+the host's own git repository, runs the deployment, and writes a status file back. freeunit-ui
+accepts, validates, enqueues and reports - nothing more.
+
+```
+CI ──token──> freeunit-ui ──requests/<id>.json──> deploy queue (root) ──> git, build, restart
+CI <─status── freeunit-ui <──status/<id>.json──── deploy queue
+```
+
+What a deploy token can therefore do is bounded twice: by its hook (which applications) and by the
+queue (which refs of those applications, and what deploying them means). See
+[SECURITY.md](../SECURITY.md#deploy-requests).
+
+### The spool
+
+`FREEUNIT_UI_DEPLOY_SPOOL`, by default `/var/spool/unit-deploy`, with two directories the queue
+owns:
+
+```console
+# install -d -o root -g root        -m 0755 /var/spool/unit-deploy
+# install -d -o root -g freeunit-ui -m 0730 /var/spool/unit-deploy/requests
+# install -d -o root -g freeunit-ui -m 0750 /var/spool/unit-deploy/status
+```
+
+```
+drwxr-xr-x  root root         /var/spool/unit-deploy/
+drwx-wx---  root freeunit-ui  /var/spool/unit-deploy/requests/   freeunit-ui creates files; cannot list or read them
+drwxr-x---  root freeunit-ui  /var/spool/unit-deploy/status/     the queue writes <id>.json 0640 root:freeunit-ui
+```
+
+`requests/` is write-and-search only for the group: the service can create a request, but not see
+which others exist or read them. Both services (`freeunit-ui-hooks`, and `freeunit-ui` if it serves
+hooks through nginx) must name the same spool - and, as for restarts, the same
+`FREEUNIT_UI_STATE_DIR`, where the last request per application and the ids each hook was given
+are kept. If the spool is missing or not writable, a deploy request answers `503` and nothing is
+recorded.
+
+### Allowing a hook to deploy
+
+```toml
+[hooks.shop-ci]
+applications = ["shop"]
+token_sha256 = "<64 hex digits>"
+deploy = true
+min_interval = 60     # also between two deploy requests of one application
+```
+
+A hook with `deploy = true` still restarts as before. Application names of such a hook may be at
+most 255 characters, so a request always fits the queue's limit.
+
+### Requesting a deploy
+
+```console
+$ printf 'Authorization: Bearer %s\n' "$(cat /etc/freeunit-ui-tokens/shop-ci)" \
+    | curl -fsS --unix-socket /run/freeunit-ui-hooks/hooks.sock -X POST -H @- \
+        -H 'Content-Type: application/json' --data '{"ref": "refs/tags/v1.2.3"}' \
+        http://localhost/hooks/shop-ci/deploy/shop
+{"id":"3f6c0e8a9b1d4c2e8f7a6b5c4d3e2f10","status":"/hooks/shop-ci/deploy/shop/3f6c0e8a9b1d4c2e8f7a6b5c4d3e2f10"}
+```
+
+The body is `{"ref": "<full git ref>"}` and nothing else: `refs/heads/<branch>` or
+`refs/tags/<tag>`, at most 200 characters of letters, digits and `. _ / + -`, without `..` or
+`//`, a part starting with `.` or ending in `.lock`, or a trailing `/` or `.`. Whether the ref
+exists, and whether this application may be deployed from it, is for the queue to decide.
+
+| Status | Meaning | Requested? |
+| --- | --- | --- |
+| `202` | In the spool; `id` names it, `status` is where to ask about it | yes |
+| `400` | The body is not `{"ref": ...}` with a usable ref | no |
+| `401` | No token, a wrong one, or no such hook | no |
+| `403` | The hook exists but may not request deploys (`deploy` is not `true`) | no |
+| `404` | The hook does not name this application (unitd is not asked; the queue knows what it deploys) | no |
+| `413` | The body is over 1024 bytes | no |
+| `429` | A deploy of this application was requested less than `min_interval` seconds ago, by any hook; see `Retry-After` | no |
+| `500` | The state file could not be locked, so the limit could not be checked | no |
+| `503` | The spool is missing or not writable | no |
+
+### Asking what became of it
+
+`GET` the `status` path, with the same token:
+
+```console
+$ printf 'Authorization: Bearer %s\n' "$(cat /etc/freeunit-ui-tokens/shop-ci)" \
+    | curl -fsS --unix-socket /run/freeunit-ui-hooks/hooks.sock -H @- \
+        http://localhost/hooks/shop-ci/deploy/shop/3f6c0e8a9b1d4c2e8f7a6b5c4d3e2f10
+{"id":"3f6c0e8a9b1d4c2e8f7a6b5c4d3e2f10","app":"shop","ref":"refs/tags/v1.2.3","state":"queued"}
+```
+
+Until the queue has written a status file the answer is `queued`; after that, it is the status file
+exactly as the queue wrote it, with `state` one of `running`, `succeeded`, `failed` or `rejected`
+(see [the contract](#for-implementers-the-deploy-queue-contract) for its fields). A request id this
+service does not remember for this hook and application, or a status file naming another
+application, is `404`; `502` means the status file is not a JSON object of at most 1 MiB, `503`
+that it exists but cannot be read. Polls are not rate limited, but each is an audit line: every
+five seconds or so is plenty.
+
+The overview shows the last deploy request of each application - when, by which hook, which ref,
+and the queue's state - next to its last restart, and so does the application's page.
+
+### A CI job that deploys and waits
+
+On the same host, through the hooks socket; through nginx, use
+`https://deploy.example.org/hooks/...` and `https://deploy.example.org$status` instead, with the
+token from a CI secret. It fails the job unless the queue reports `succeeded`:
+
+```yaml
+      - name: Deploy the shop
+        env:
+          REF: ${{ github.ref }}       # refs/tags/v1.2.3 for a tag push
+          SOCKET: /run/freeunit-ui-hooks/hooks.sock
+        run: |
+          set -eu
+          auth() { printf 'Authorization: Bearer %s\n' "$(cat /etc/freeunit-ui-tokens/shop-ci)"; }
+          status=$(auth | curl -fsS --unix-socket "$SOCKET" -X POST -H @- \
+              -H 'Content-Type: application/json' \
+              --data "$(jq -nc --arg ref "$REF" '{ref: $ref}')" \
+              http://localhost/hooks/shop-ci/deploy/shop | jq -r .status)
+          for _ in $(seq 120); do          # at most ten minutes
+            sleep 5
+            answer=$(auth | curl -fsS --unix-socket "$SOCKET" -H @- "http://localhost$status")
+            case "$(printf '%s' "$answer" | jq -r .state)" in
+              queued|running) continue ;;
+              succeeded) printf '%s\n' "$answer" | jq -r '.commit, .log_tail[]?'; exit 0 ;;
+              *) printf '%s\n' "$answer" | jq . >&2; exit 1 ;;
+            esac
+          done
+          echo "the deploy did not finish within ten minutes" >&2
+          exit 1
+```
+
+`curl -f` makes any refusal (`429`, `503`...) fail the step at once; do not add `--retry` to the
+`POST`, or one push may queue two deploys. A poll that fails transiently can be retried freely.
+
+### For implementers: the deploy queue contract
+
+The queue is a separate program, running as root, that this repository does not contain. This is
+what freeunit-ui writes and reads; build against exactly this.
+
+**Directories.** `<spool>/requests/` root:freeunit-ui `0730` and `<spool>/status/` root:freeunit-ui
+`0750`, as above. The queue creates them, and should refuse to run if either is writable by
+anyone but root and the group, or `requests/` is readable by the group.
+
+**Request files.** freeunit-ui creates `requests/<id>.json.tmp` with `O_CREAT|O_EXCL`, mode `0640`,
+writes the request, `fsync`s it, and renames it to `requests/<id>.json`. A `.tmp` file is a request
+being written (or one a crash interrupted, safe to delete when it is older than a minute); only
+names matching `^[0-9a-f]{32}\.json$` are requests. The content is compact JSON of at most 4096
+bytes with exactly these keys, in this order:
+
+```json
+{"version":1,"id":"3f6c0e8a9b1d4c2e8f7a6b5c4d3e2f10","app":"shop","ref":"refs/tags/v1.2.3","hook":"shop-ci","requested_at":"2026-12-11T10:00:00Z","peer_uid":1003}
+```
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `version` | integer | `1`; refuse anything else |
+| `id` | string | 32 lower-case hex digits, 128 random bits; equal to the file name |
+| `app` | string | An application the hook names; the queue decides whether it knows it |
+| `ref` | string | A full ref, checked as described above |
+| `hook` | string | The hook that asked |
+| `requested_at` | string | UTC, ISO 8601, whole seconds, `Z` |
+| `peer_uid` | integer or `null` | The local account on the hooks socket; `null` through nginx or when unknown |
+
+**Before trusting a request**, the queue should treat it as written by an unprivileged account,
+because it was: open it with `O_NOFOLLOW`, require a regular file owned by freeunit-ui's UID of at
+most 4096 bytes, require exactly these keys and types, an `id` equal to the file name, and the ref
+rules above. Then apply its own policy - which applications exist, which refs of each may be
+deployed (only tags, say), and which hooks may ask for which application - and never hand `app` or
+`ref` to a shell: resolve the ref with something like
+`git rev-parse --verify --end-of-options "$ref^{commit}"` in the application's own repository,
+after a fetch, and deploy that commit. Move or delete the request file once it is claimed, so it
+runs once.
+
+**Status files.** Written by root as `status/<id>.json`, mode `0640`, root:freeunit-ui - through a
+temporary name and a rename, since freeunit-ui may read it at any moment and answers `502` to
+anything that is not a complete JSON object. It must stay under 1 MiB, and its `app` must equal the
+request's (freeunit-ui answers `404` otherwise). freeunit-ui passes it to the CI unchanged:
+
+```json
+{"version":1,"id":"3f6c0e8a9b1d4c2e8f7a6b5c4d3e2f10","app":"shop","ref":"refs/tags/v1.2.3","commit":"<40 hex digits>","state":"succeeded","started_at":"2026-12-11T10:00:02Z","finished_at":"2026-12-11T10:00:41Z","exit_code":0,"message":"Deployed.","log_tail":["...","restarted shop"]}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `state` | `running` while it runs; then `succeeded` or `failed`; `rejected` when the queue refused the request (unknown application, ref not allowed or not found) |
+| `commit` | The commit the ref resolved to, or `null` before that |
+| `started_at`, `finished_at` | UTC, ISO 8601, `Z`; `null` until known |
+| `exit_code` | The deployment's exit status, or `null` |
+| `message` | One line for a person |
+| `log_tail` | The last lines of the deployment's output, as strings. The CI shows them, so nothing secret |
+
+Write `running` when a request is claimed and the final state when it ends. Keep status files for
+at least as long as a CI job may poll (a day is plenty; freeunit-ui remembers the last 200 request
+ids per hook and would otherwise answer `queued` for an id whose status was pruned). What happens
+to a second request for an application while one runs - wait, or supersede it with `rejected` - is
+the queue's choice.
+
 ## Recovery without this interface
 
 Snapshots are plain configuration documents. Before restoring anything by hand, **copy the file
@@ -495,3 +706,11 @@ With deploy hooks:
 - [ ] a health check on every hook whose application has an endpoint for one
 - [ ] with `health_socket`: `freeunit-ui` can reach the application's socket (directory search
       permission), checked once by hand with `curl --unix-socket`
+
+With deploy requests:
+
+- [ ] `deploy = true` only on hooks that should deploy, each naming only its own applications
+- [ ] the spool exists: `requests/` root:freeunit-ui `0730`, `status/` root:freeunit-ui `0750`
+- [ ] both services use the same `FREEUNIT_UI_DEPLOY_SPOOL`
+- [ ] the deploy queue checks every request again, owner and content, and has its own policy of
+      which refs each application may be deployed from

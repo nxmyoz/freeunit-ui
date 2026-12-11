@@ -17,8 +17,10 @@ not negotiable in review:
    mutating route that skips one of those, and do not put write methods on `UnitClient`.
    Deploy hooks are the one other way to change something, and their rails are as fixed:
    restart only, through `UnitRestartClient`, registered only when `enable_hooks` is set, token
-   checked, rate limited, audited. Do not give a hook a second operation, nor
-   `UnitRestartClient` a method that stores.
+   checked, rate limited, audited. Their one other operation, a deploy request, only writes a
+   request file into the spool for the root deploy queue and reads its status; it must never run
+   anything, touch unitd, or pass caller input anywhere but that file. Do not give a hook a third
+   operation, nor `UnitRestartClient` a method that stores.
 
 ## Development setup
 

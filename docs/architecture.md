@@ -11,8 +11,9 @@ freeunit_ui/
   wsgi.py          the freeunit_ui.wsgi:application entry point
   hooks_wsgi.py    freeunit_ui.hooks_wsgi:application, deploy hooks and nothing else
   audit.py         one JSON line per write attempt and hook call, on the freeunit_ui.audit logger
-  hooks.py         the hooks file: which token may restart which applications
-  restarts.py      the last restart of each application, shared by every process
+  hooks.py         the hooks file: which token may restart, or ask to deploy, which applications
+  restarts.py      the shared state file, and the last restart of each application in it
+  deploys.py       deploy requests: ref checks, the spool shared with the deploy queue, their state
   probe.py         the health check after a hook restarted an application
   health.py        a configuration unitd fell back to, and missing language modules
   redact.py        hiding application environment values on read pages
@@ -32,7 +33,8 @@ freeunit_ui/
   web/             HTTP layer - knows nothing about sockets
     views.py       read endpoints
     writes.py      mutating endpoints, registered only when writes are enabled
-    hooks.py       POST /hooks/<hook>/restart/<app>, registered only when hooks are enabled
+    hooks.py       /hooks/<hook>/restart/<app> and /hooks/<hook>/deploy/<app>[/<id>],
+                   registered only when hooks are enabled
     forms.py       the guided editor, merging typed input back into the document
     auth.py        proxy secret, identity and allow-list from the reverse proxy
     csrf.py        token issue and validation for the write forms
@@ -134,6 +136,17 @@ hooks service, which may both restart the same application. `restarts.py` keeps 
 file, read and written under an `flock`, replaced atomically, so the check and the restart it
 guards happen under one lock. The health check runs after the lock is released and fills in its
 result afterwards, unless a newer restart replaced the entry in the meantime.
+
+## Deploy requests
+
+A deploy runs code, and this process must not, so deploy requests leave it as data. `deploys.py`
+checks the ref, writes the request into the spool's `requests/` directory under a temporary name
+and renames it into place, and reads the queue's answer from `status/`; the root deploy queue,
+another program, does the rest. The deploy routes hold no control API client. The last request per
+application (the rate limit, the overview) and the ids each hook was given (so a poll can answer
+`queued` before the queue has written anything) are further sections of the same state file:
+`StateFile` in `restarts.py` owns the file, its `flock` and its atomic replacement, and
+`RestartLog` and `DeployLog` each write back only the section they changed.
 
 ## The bundled specification
 

@@ -1,4 +1,4 @@
-"""Deploy hook definitions: who may restart which application.
+"""Deploy hook definitions: who may restart, or ask to deploy, which application.
 
 A hook is a name, the applications it may restart, and the SHA-256 of a bearer
 token. They are read once, at start, from a TOML file that root owns::
@@ -6,7 +6,8 @@ token. They are read once, at start, from a TOML file that root owns::
     [hooks.shop-deploy]
     applications = ["shop"]          # required, non-empty
     token_sha256 = "<64 hex digits>" # required: sha256 of the token
-    min_interval = 30                # seconds between restarts of one application
+    min_interval = 30                # seconds between restarts (and deploy requests) of one app
+    deploy = true                    # may also request deploys of these applications
     health_url = "http://127.0.0.1:8004/healthz"  # optional
     health_host = "shop.example.org"              # optional Host header for the probe
     health_timeout = 20              # seconds the probe keeps trying
@@ -54,6 +55,9 @@ DEFAULT_HEALTH_TIMEOUT = 20.0
 #: Upper bounds keep a request inside a WSGI worker's timeout (see deployment.md).
 MAX_HEALTH_TIMEOUT = 60.0
 MAX_MIN_INTERVAL = 86_400
+#: Longest application name a deploy hook may name, so that a deploy request
+#: always fits the spool's size limit (see deploys.py).
+MAX_DEPLOY_APPLICATION = 255
 
 _KNOWN_KEYS = frozenset(
     {
@@ -64,6 +68,7 @@ _KNOWN_KEYS = frozenset(
         "health_host",
         "health_socket",
         "health_timeout",
+        "deploy",
     }
 )
 
@@ -85,10 +90,16 @@ class Hook:
     health_timeout: float = DEFAULT_HEALTH_TIMEOUT
     #: UNIX socket the probe connects to instead of ``health_url``'s host.
     health_socket: str | None = None
+    #: Whether this hook may also request deploys of its applications.
+    deploy: bool = False
 
     def may_restart(self, application: str) -> bool:
         """Whether this hook names ``application``."""
         return application in self.applications
+
+    def may_deploy(self, application: str) -> bool:
+        """Whether this hook may request a deploy of ``application``."""
+        return self.deploy and application in self.applications
 
 
 def token_digest(token: str) -> str:
@@ -113,6 +124,11 @@ class HookSet:
     def __contains__(self, name: object) -> bool:
         """Whether a hook of that name exists."""
         return name in self._hooks
+
+    @property
+    def deploys(self) -> bool:
+        """Whether any hook may request deploys."""
+        return any(hook.deploy for hook in self._hooks.values())
 
     def authenticate(self, name: str, token: str) -> Hook | None:
         """Return the hook if ``token`` is its token, else ``None``.
@@ -200,6 +216,26 @@ def _seconds(path: Path, where: str, key: str, value: Any, default: float, high:
     return float(value)
 
 
+def _flag(path: Path, where: str, key: str, value: Any) -> bool:
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise _fail(path, where, f"'{key}' must be true or false")
+    return value
+
+
+def _deployable(path: Path, where: str, applications: frozenset[str]) -> None:
+    """Refuse an application name too long for a deploy request to carry."""
+    for name in sorted(applications):
+        if len(name) > MAX_DEPLOY_APPLICATION:
+            raise _fail(
+                path,
+                where,
+                f"with 'deploy', application names are at most {MAX_DEPLOY_APPLICATION} "
+                f"characters; {name[:20]!r}... is {len(name)}",
+            )
+
+
 def _health_url(path: Path, where: str, value: Any) -> str | None:
     if value is None:
         return None
@@ -267,9 +303,13 @@ def _hook(path: Path, name: str, table: Any) -> Hook:
     if unknown:
         raise _fail(path, where, f"unknown key(s) {', '.join(unknown)}")
     url = _health_url(path, where, table.get("health_url"))
+    applications = _applications(path, where, table.get("applications"))
+    deploy = _flag(path, where, "deploy", table.get("deploy"))
+    if deploy:
+        _deployable(path, where, applications)
     return Hook(
         name=name,
-        applications=_applications(path, where, table.get("applications")),
+        applications=applications,
         token_sha256=_digest(path, where, table.get("token_sha256")),
         min_interval=_integer(
             path,
@@ -290,6 +330,7 @@ def _hook(path: Path, name: str, table: Any) -> Hook:
             MAX_HEALTH_TIMEOUT,
         ),
         health_socket=_health_socket(path, where, table.get("health_socket"), url),
+        deploy=deploy,
     )
 
 

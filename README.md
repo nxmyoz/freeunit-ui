@@ -180,8 +180,9 @@ $ curl -fsS --unix-socket /run/freeunit-ui-hooks/hooks.sock -X POST \
 {"application":"shop","health":{"elapsed":0.412,"http_status":200,"status":"ok"},"hook":"shop-deploy","restarted_at":"2026-12-11T10:00:00Z"}
 ```
 
-- **Restart only.** A hook names the applications it may restart; it can never touch the
-  configuration. The control API client hooks are given has no method that could.
+- **Restart only** - or, with `deploy = true`, a deploy *request* (below). A hook names the
+  applications it may restart; it can never touch the configuration. The control API client hooks
+  are given has no method that could.
 - **A token per hook**, stored only as its SHA-256 in a root-owned TOML file
   (`FREEUNIT_UI_HOOKS_FILE`), compared in constant time. An unknown hook and a wrong token get the
   same `401`; an application outside the hook gets `403`, one unitd does not have `404`.
@@ -220,6 +221,37 @@ health_socket = "/run/freeunit/apps/blog.sock"
 line to paste; it writes the token nowhere. [docs/deployment.md](docs/deployment.md#deploy-hooks)
 has the service, the socket's permissions, the nginx location for a remote CI, and token rotation.
 
+### Deploy requests
+
+A hook with `deploy = true` may also ask for one of its applications to be **deployed at a git
+ref** - without any power to run code here. This interface does not deploy: it writes a small
+request file into a spool directory (`FREEUNIT_UI_DEPLOY_SPOOL`, by default
+`/var/spool/unit-deploy`), and a separate service running as root - not part of this project -
+checks the request against its own rules, resolves the ref in the host's own repository, deploys,
+and writes a status file back, which the CI polls:
+
+```console
+$ ... -X POST --data '{"ref": "refs/tags/v1.2.3"}' http://localhost/hooks/shop-ci/deploy/shop
+{"id":"3f6c0e8a9b1d4c2e8f7a6b5c4d3e2f10","status":"/hooks/shop-ci/deploy/shop/3f6c0e8a9b1d4c2e8f7a6b5c4d3e2f10"}
+$ ... http://localhost/hooks/shop-ci/deploy/shop/3f6c0e8a9b1d4c2e8f7a6b5c4d3e2f10
+{"id":"3f6c0e8a9b1d4c2e8f7a6b5c4d3e2f10","app":"shop","ref":"refs/tags/v1.2.3","state":"queued"}
+```
+
+- **A request, not a deploy.** `202` once the request is in the spool. The token cannot choose
+  code, run a command or reach unitd; which refs of which application may be deployed, and what
+  deploying means, is the queue's decision.
+- **Validated** before it is written: a full `refs/heads/...` or `refs/tags/...` ref of at most
+  200 plain characters (`400` otherwise); `403` for a hook without `deploy`, `404` for an
+  application the hook does not name, `429` within `min_interval` of that application's last
+  request, `503` when the spool is missing.
+- **Its status** is `queued` until the queue writes one, then the queue's own report: `running`,
+  `succeeded`, `failed` or `rejected`, with the commit and the end of the log. The overview shows
+  the last request of each application.
+- **Audited**, every request and every poll.
+
+The spool's permissions, a CI job that deploys and waits for the result, and the contract a queue
+implements are in [docs/deployment.md](docs/deployment.md#deploy-requests).
+
 ## Configuration
 
 Every setting is an environment variable prefixed `FREEUNIT_UI_`.
@@ -249,6 +281,7 @@ Every setting is an environment variable prefixed `FREEUNIT_UI_`.
 | `FREEUNIT_UI_STATE_DIR` | parent of the snapshot directory | Where the last restart of each application is kept; every service of one installation must agree |
 | `FREEUNIT_UI_ENABLE_HOOKS` | `false` | Serve deploy hooks, independent of writes |
 | `FREEUNIT_UI_HOOKS_FILE` | — | The hooks file, TOML; required with hooks, read once at start |
+| `FREEUNIT_UI_DEPLOY_SPOOL` | `/var/spool/unit-deploy` | Where deploy requests are written for the deploy queue, and its status files read |
 | `FREEUNIT_UI_SHRINK_ALARM_RATIO` | `0.25` | Warn when the running configuration is smaller than this fraction of the newest snapshot |
 
 Distributions differ on the socket path: a Gentoo overlay package for FreeUnit might use
@@ -278,7 +311,8 @@ In scope: reading and presenting what the control API exposes, making expiry, mi
 and runtime health legible, and editing configuration safely for operators who opt in.
 
 Out of scope: being a PaaS, deploying applications, managing the host, or wrapping `unitctl`.
-Deploy hooks restart an application at the end of someone else's deploy; they do not deploy.
+Deploy hooks restart an application at the end of someone else's deploy, or leave a request for a
+separate deploy service; they never deploy anything themselves.
 
 ## Documentation
 

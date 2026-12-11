@@ -13,8 +13,9 @@ what this interface would be guarding.
 
 Deploy hooks (``enable_hooks``) are a separate switch with gates of their own: a
 hooks file naming who may restart what, and the same UNIX control socket rule.
-They restart applications and nothing else, so they need neither the proxy nor
-the signing key - the token in each request is the authentication.
+They restart applications, or leave a deploy request in a spool directory for
+another service, and nothing else, so they need neither the proxy nor the
+signing key - the token in each request is the authentication.
 """
 
 from __future__ import annotations
@@ -215,6 +216,15 @@ class Settings(BaseSettings):
             "TOML file defining the hooks: which applications each may restart, the "
             "SHA-256 of its token, its rate limit and optional health check. Read once "
             "at start; an invalid file stops the interface from starting."
+        ),
+    )
+    deploy_spool: Path = Field(
+        default=Path("/var/spool/unit-deploy"),
+        description=(
+            "Spool directory deploy requests are written to, for a separate root service "
+            "to carry out: requests/ (root:freeunit-ui 0730) takes new requests, status/ "
+            "(root:freeunit-ui 0750) holds what became of them. This interface writes a "
+            "request and reads a status; it never deploys anything itself."
         ),
     )
     shrink_alarm_ratio: float = Field(

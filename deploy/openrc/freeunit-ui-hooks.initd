@@ -1,7 +1,8 @@
 #!/sbin/openrc-run
-# freeunit-ui's deploy hooks under gunicorn: POST /hooks/<hook>/restart/<app>
-# and /healthz, nothing else, on a UNIX socket that deploy accounts may reach
-# without reaching the interface. Settings come from
+# freeunit-ui's deploy hooks under gunicorn: POST /hooks/<hook>/restart/<app>,
+# deploy requests under /hooks/<hook>/deploy/<app> and /healthz, nothing else,
+# on a UNIX socket that deploy accounts may reach without reaching the
+# interface. Settings come from
 # /etc/conf.d/freeunit-ui-hooks (FREEUNIT_UI_* variables) and are handed to
 # gunicorn's workers with --env, as for the freeunit-ui service.
 #
@@ -13,7 +14,7 @@
 # regardless.
 
 name="freeunit-ui-hooks"
-description="Deploy hooks for the FreeUnit control API (restart only)"
+description="Deploy hooks for the FreeUnit control API (restarts, deploy requests)"
 
 : "${FREEUNIT_UI_VENV:=/opt/freeunit-ui/venv}"
 : "${FREEUNIT_UI_GUNICORN:=${FREEUNIT_UI_VENV}/bin/gunicorn}"

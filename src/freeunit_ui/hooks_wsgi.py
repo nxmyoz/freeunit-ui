@@ -1,4 +1,4 @@
-"""WSGI entry point serving deploy hooks and nothing else.
+"""WSGI entry point serving deploy hooks (restarts, deploy requests) and nothing else.
 
 For a second WSGI process on its own UNIX socket, which deploy accounts may
 reach without reaching the interface itself:

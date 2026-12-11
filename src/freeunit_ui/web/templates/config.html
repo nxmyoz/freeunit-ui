@@ -36,6 +36,11 @@
 <time datetime="{{ last_restart.at.isoformat() }}">{{ last_restart.at.strftime('%Y-%m-%d %H:%M:%S UTC') }}</time>
 by <code>{{ last_restart.via }}</code>: {{ last_restart.result }}.</p>
 {% endif %}
+{% if last_deploy %}
+<p class="last-restart{{ ' bad-box' if last_deploy.troubled }}" role="status">Last deploy request
+<time datetime="{{ last_deploy.record.at.isoformat() }}">{{ last_deploy.record.at.strftime('%Y-%m-%d %H:%M:%S UTC') }}</time>
+by <code>hook:{{ last_deploy.record.hook }}</code> for <code>{{ last_deploy.record.ref }}</code>: {{ last_deploy.result }}.</p>
+{% endif %}
 
 {% if info %}
 <section class="reference">

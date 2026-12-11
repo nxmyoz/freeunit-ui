@@ -16,6 +16,8 @@ Ordered by increasing blast radius. Nothing here is committed to a date.
 - 0.6: deploy hooks - restart-only, token-per-hook, rate-limited and audited, with an optional
   health check, on the interface or a hooks-only service; the last restart of each application on
   the overview.
+- 0.7: deploy requests - a hook with `deploy = true` asks a separate root deploy queue, through a
+  spool directory, to deploy one of its applications at a git ref, and polls its status.
 
 ## Next, on the write path
 

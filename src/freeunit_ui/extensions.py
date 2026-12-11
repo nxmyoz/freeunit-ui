@@ -13,6 +13,7 @@ from flask import current_app
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from .deploys import DeployLog, Spool
     from .hooks import HookSet
     from .probe import Prober
     from .restarts import RestartLog
@@ -40,6 +41,12 @@ PROBER_KEY = "freeunit_ui.prober"
 
 #: Key under which the restart state is stored; always present.
 RESTART_LOG_KEY = "freeunit_ui.restarts"
+
+#: Key under which the deploy request state is stored; always present.
+DEPLOY_LOG_KEY = "freeunit_ui.deploys"
+
+#: Key under which the deploy spool is stored; always present.
+SPOOL_KEY = "freeunit_ui.spool"
 
 #: Key under which the resolved settings are stored in ``app.config``.
 SETTINGS_KEY = "SETTINGS"
@@ -91,6 +98,18 @@ def get_restart_log() -> RestartLog:
     """Return the shared record of the last restart of each application."""
     log: RestartLog = current_app.extensions[RESTART_LOG_KEY]
     return log
+
+
+def get_deploy_log() -> DeployLog:
+    """Return the shared record of deploy requests: the last per application, and per hook."""
+    log: DeployLog = current_app.extensions[DEPLOY_LOG_KEY]
+    return log
+
+
+def get_spool() -> Spool:
+    """Return the spool directory deploy requests are handed over in."""
+    spool: Spool = current_app.extensions[SPOOL_KEY]
+    return spool
 
 
 def _hooks_part(key: str) -> Any:

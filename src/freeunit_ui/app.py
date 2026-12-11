@@ -9,14 +9,17 @@ from werkzeug.exceptions import HTTPException
 
 from . import audit
 from . import hooks as hook_definitions
+from .deploys import DeployLog, Spool
 from .extensions import (
     CLIENT_FACTORY_KEY,
+    DEPLOY_LOG_KEY,
     HOOKS_KEY,
     PROBER_KEY,
     RESTART_CLIENT_FACTORY_KEY,
     RESTART_LOG_KEY,
     SETTINGS_KEY,
     SNAPSHOT_STORE_KEY,
+    SPOOL_KEY,
     WRITE_CLIENT_FACTORY_KEY,
 )
 from .probe import make_prober
@@ -37,7 +40,8 @@ if TYPE_CHECKING:
 
     from .probe import Prober
 
-#: Largest request the hooks-only application accepts. Hooks take no body.
+#: Largest request the hooks-only application accepts. A restart takes no body,
+#: a deploy request a ref of at most 200 characters.
 _HOOKS_MAX_BODY = 1024
 
 
@@ -86,7 +90,7 @@ def create_app(
         return UnitClient.connect(resolved.control, timeout=resolved.timeout)
 
     app.extensions[CLIENT_FACTORY_KEY] = client_factory or default_factory
-    app.extensions[RESTART_LOG_KEY] = RestartLog(resolved.restart_state_dir)
+    _register_state(app, resolved)
 
     @app.context_processor
     def _template_globals() -> dict[str, object]:
@@ -113,9 +117,11 @@ def create_hooks_app(
     """Build the application that serves deploy hooks and nothing else.
 
     For a second WSGI process on its own UNIX socket, reachable by deploy
-    accounts: ``POST /hooks/<hook>/restart/<application>`` and ``GET /healthz``
-    exist; every other path is a 404, with no templates, static files, session
-    or identity gate behind it. See docs/deployment.md.
+    accounts: ``POST /hooks/<hook>/restart/<application>``, ``POST
+    /hooks/<hook>/deploy/<application>``, ``GET
+    /hooks/<hook>/deploy/<application>/<id>`` and ``GET /healthz`` exist; every
+    other path is a 404, with no templates, static files, session or identity
+    gate behind it. See docs/deployment.md.
 
     Args:
         settings: Configuration to use. Read from the environment when omitted.
@@ -135,7 +141,7 @@ def create_hooks_app(
     app = Flask(__name__, static_folder=None, template_folder=None)
     app.config[SETTINGS_KEY] = resolved
     app.config["MAX_CONTENT_LENGTH"] = _HOOKS_MAX_BODY
-    app.extensions[RESTART_LOG_KEY] = RestartLog(resolved.restart_state_dir)
+    _register_state(app, resolved)
     register_security_headers(app)
     _enable_hooks(app, resolved, restart_client_factory, prober)
 
@@ -159,6 +165,13 @@ def create_hooks_app(
         app.register_error_handler(code, as_json)
     app.register_error_handler(HTTPException, as_json)
     return app
+
+
+def _register_state(app: Flask, settings: Settings) -> None:
+    """Register the state every process of an installation shares, and the spool."""
+    app.extensions[RESTART_LOG_KEY] = RestartLog(settings.restart_state_dir)
+    app.extensions[DEPLOY_LOG_KEY] = DeployLog(settings.restart_state_dir)
+    app.extensions[SPOOL_KEY] = Spool(settings.deploy_spool)
 
 
 def _enable_hooks(

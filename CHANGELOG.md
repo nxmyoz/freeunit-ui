@@ -7,6 +7,60 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-11
+
+### Security
+
+- Hook answers no longer carry exception text (CodeQL `py/stack-trace-exposure`,
+  code-scanning alert 4 on 0.6.1): a failed restart answers with a fixed
+  sentence per outcome (`unreachable`, `outcome unknown`, `rejected`), a
+  malformed deploy request and an unreadable deploy status likewise. The
+  details -- socket paths, OS errors, unitd's own messages -- stay in the audit
+  line. The operator interface still shows unitd's reason for a rejection.
+
+### Added
+
+- Deploy requests: a hook with `deploy = true` (new key, default `false`) may ask for one of its
+  applications to be deployed at a git ref. This interface does not deploy; it writes the request
+  into a spool directory for a separate root service (the deploy queue, not part of this project),
+  which checks it again, resolves the ref in the host's own repository, deploys, and writes a
+  status file back.
+  - `POST /hooks/<hook>/deploy/<application>` with `{"ref": "refs/tags/v1.2.3"}` answers `202` with
+    the request's `id` and its `status` path. The ref must be a full `refs/heads/` or `refs/tags/`
+    ref of at most 200 characters of letters, digits and `. _ / + -`, without `..`, `//`, a part
+    starting with `.` or ending in `.lock`, or a trailing `/` or `.`; the body may carry nothing
+    else (`400`, `413` over 1024 bytes). Same token and `401` as restarts; `403` for a hook without
+    `deploy`, `404` for an application the hook does not name (unitd is not asked), `429` within
+    `min_interval` of the application's last deploy request - counted separately from restarts -
+    and `503` when the spool is missing or not writable.
+  - `GET /hooks/<hook>/deploy/<application>/<id>` answers with the queue's status file as it is
+    (`running`, `succeeded`, `failed`, `rejected`, with commit, times, exit code and log tail)
+    once there is one, `{"state": "queued"}` for a request this hook made before that, and `404`
+    for anything else, including a status file naming another application.
+  - `FREEUNIT_UI_DEPLOY_SPOOL` (default `/var/spool/unit-deploy`): requests go to `requests/`
+    (root:freeunit-ui `0730`) as `<id>.json.tmp`, created exclusively with mode `0640`, flushed and
+    renamed to `<id>.json`; the content is compact JSON with exactly `version`, `id`, `app`, `ref`,
+    `hook`, `requested_at` and `peer_uid`, at most 4096 bytes. Status files are read from
+    `status/` (root:freeunit-ui `0750`).
+  - Both the interface and `freeunit_ui.hooks_wsgi` serve the new routes.
+  - Every request and every status poll is an audit line (`"action": "deploy"` or
+    `"deploy-status"`) with the ref and request id; never the token.
+  - The overview and each application's page show its last deploy request: when, by which hook,
+    which ref, and what the queue says about it.
+- docs/deployment.md: the spool's directories, a CI job that requests a deploy and waits for its
+  outcome, and the contract a deploy queue implements.
+
+### Changed
+
+- The state file (`restarts.json`) now also holds the last deploy request per application and the
+  last 200 request ids per hook, in sections of their own; restart entries are unchanged.
+- A wrong method under `/hooks/` names the right one (`Use GET.` on a status path), with a
+  matching `Allow` header.
+- The nginx example for a remote CI passes request bodies on to `/hooks/`, which deploy requests
+  need; `client_max_body_size 1k` still bounds them.
+- Application names in a hook with `deploy = true` are limited to 255 characters, so a request
+  always fits the spool's limit.
+
 ## [0.6.1] - 2026-12-11
 
 ### Added

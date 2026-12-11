@@ -67,7 +67,7 @@
 <div class="scroller">
 <table>
   <caption class="visually-hidden">Configured applications and their process counts</caption>
-  <thead><tr><th scope="col">Application</th><th scope="col">Running</th><th scope="col">Starting</th><th scope="col">Idle</th><th scope="col">Active requests</th>{% if show_restarts %}<th scope="col">Last restart</th>{% endif %}{% if writes_enabled %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
+  <thead><tr><th scope="col">Application</th><th scope="col">Running</th><th scope="col">Starting</th><th scope="col">Idle</th><th scope="col">Active requests</th>{% if show_restarts %}<th scope="col">Last restart</th>{% endif %}{% if show_deploys %}<th scope="col">Last deploy request</th>{% endif %}{% if writes_enabled %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
   <tbody>
   {% for name, app in status.applications | dictsort %}
     <tr>
@@ -82,6 +82,15 @@
         {%- if last -%}
         <time datetime="{{ last.at.isoformat() }}">{{ last.at.strftime('%Y-%m-%d %H:%M UTC') }}</time>
         <span class="via">{{ last.via }} &middot; {{ last.result }}</span>
+        {%- else -%}&mdash;{%- endif -%}
+      </td>
+      {% endif %}
+      {% if show_deploys %}
+      {% set deploy = deploys.get(name) %}
+      <td class="last-restart{{ ' bad' if deploy and deploy.troubled }}">
+        {%- if deploy -%}
+        <time datetime="{{ deploy.record.at.isoformat() }}">{{ deploy.record.at.strftime('%Y-%m-%d %H:%M UTC') }}</time>
+        <span class="via">hook:{{ deploy.record.hook }} &middot; <code>{{ deploy.record.ref }}</code> &middot; {{ deploy.result }}</span>
         {%- else -%}&mdash;{%- endif -%}
       </td>
       {% endif %}

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "freeunit-ui"
-version = "0.6.1"
+version = "0.7.0"
 description = "A web interface for the FreeUnit (NGINX Unit) control API"
 readme = "README.md"
 license = "Apache-2.0"

@@ -292,7 +292,26 @@ def test_unitd_unreachable_before_the_restart_is_502(tmp_path: Path) -> None:
     )
     response = app.test_client().post(RESTART, headers=bearer())
     assert response.status_code == 502
-    assert response.get_json()["outcome"] == "unreachable"
+    assert response.get_json() == {
+        "error": "FreeUnit's control API is unreachable; nothing was restarted.",
+        "outcome": "unreachable",
+    }
+
+
+def test_a_failure_answer_never_carries_the_exception_text(tmp_path: Path) -> None:
+    # CodeQL py/stack-trace-exposure: the caller gets a fixed sentence; the
+    # exception text (socket paths, OS errors, unitd's messages) goes to the audit.
+    secret_detail = "/run/very/internal/control.sock: Permission denied"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(secret_detail, request=request)
+
+    app = create_hooks_app(
+        Settings(**hook_values(tmp_path)), restart_client_factory=restart_factory(handler)
+    )
+    response = app.test_client().post(RESTART, headers=bearer())
+    assert response.status_code == 502
+    assert secret_detail not in response.get_data(as_text=True)
 
 
 def test_an_unknown_outcome_counts_as_a_restart(tmp_path: Path) -> None:
@@ -342,10 +361,10 @@ def test_a_state_that_cannot_be_saved_after_the_restart_does_not_hide_it(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    def broken(self: RestartLog, entries: object) -> None:
+    def broken(self: RestartLog, document: object) -> None:
         raise RestartLogError("disk full")
 
-    monkeypatch.setattr(RestartLog, "_store", broken)
+    monkeypatch.setattr(RestartLog, "_write", broken)
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)
     response = hooks.post(RESTART, headers=bearer())
     assert response.status_code == 200
@@ -454,7 +473,12 @@ def test_the_hooks_app_exposes_nothing_else(
 
 def test_the_hooks_app_has_only_these_routes(hooks_app: Flask) -> None:
     rules = {rule.rule for rule in hooks_app.url_map.iter_rules()}
-    assert rules == {"/hooks/<hook>/restart/<application>", "/healthz"}
+    assert rules == {
+        "/hooks/<hook>/restart/<application>",
+        "/hooks/<hook>/deploy/<application>",
+        "/hooks/<hook>/deploy/<application>/<request_id>",
+        "/healthz",
+    }
 
 
 def test_the_hooks_app_has_a_liveness_probe(hooks: FlaskClient) -> None:
@@ -544,7 +568,11 @@ def test_only_hook_routes_live_under_the_prefix(tmp_path: Path, recorder: Record
     # The gate's exemption leans on this: under /hooks/ there is nothing else.
     app = main_app(tmp_path, recorder)
     under = [r for r in app.url_map.iter_rules() if r.rule.startswith("/hooks")]
-    assert [r.endpoint for r in under] == ["hooks.restart"]
+    assert sorted(r.endpoint for r in under) == [
+        "hooks.deploy",
+        "hooks.deploy_status",
+        "hooks.restart",
+    ]
 
 
 def test_an_unknown_path_under_hooks_is_a_json_404(tmp_path: Path, recorder: Recorder) -> None:

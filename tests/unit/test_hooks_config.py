@@ -35,8 +35,37 @@ def test_a_minimal_hook_gets_the_defaults(tmp_path: Path) -> None:
     assert hook.health_url is None
     assert hook.health_socket is None
     assert hook.health_timeout == 20.0
+    assert hook.deploy is False
+    assert not hook.may_deploy("shop")
+    assert hook.may_restart("shop")
+    assert not loaded.deploys
     assert len(loaded) == 1
     assert "shop-deploy" in loaded
+
+
+def test_deploy_lets_a_hook_request_deploys_of_its_applications(tmp_path: Path) -> None:
+    loaded = hooks.load(_file(tmp_path, _hook("deploy = true\n")))
+    hook = loaded.authenticate("shop-deploy", TOKEN)
+    assert hook is not None
+    assert hook.deploy is True
+    assert hook.may_deploy("shop")
+    assert not hook.may_deploy("blog")
+    assert hook.may_restart("shop")  # it still restarts, too
+    assert loaded.deploys
+
+
+def test_deploy_false_is_the_default_said_out_loud(tmp_path: Path) -> None:
+    hook = hooks.load(_file(tmp_path, _hook("deploy = false\n"))).authenticate("shop-deploy", TOKEN)
+    assert hook is not None
+    assert not hook.may_deploy("shop")
+
+
+def test_a_long_application_name_is_fine_without_deploy(tmp_path: Path) -> None:
+    long_name = "a" * 300
+    text = _hook().replace('["shop"]', f'["{long_name}"]')
+    hook = hooks.load(_file(tmp_path, text)).authenticate("shop-deploy", TOKEN)
+    assert hook is not None
+    assert hook.may_restart(long_name)
 
 
 def test_every_key_is_read(tmp_path: Path) -> None:
@@ -151,6 +180,12 @@ def test_a_file_that_is_not_utf8_is_refused(tmp_path: Path) -> None:
         (_hook("health_timeout = 0\n"), "'health_timeout' must be a number"),
         (_hook("health_timeout = 61\n"), "'health_timeout' must be a number"),
         (_hook('health_timeout = "20"\n'), "'health_timeout' must be a number"),
+        (_hook('deploy = "yes"\n'), "'deploy' must be true or false"),
+        (_hook("deploy = 1\n"), "'deploy' must be true or false"),
+        (
+            _hook("deploy = true\n").replace('["shop"]', f'["{"a" * 256}"]'),
+            "at most 255 characters",
+        ),
         (_hook('health_url = "ftp://127.0.0.1/"\n'), "http:// or https://"),
         (_hook('health_url = "http:///healthz"\n'), "http:// or https://"),
         (_hook("health_url = 8004\n"), "http:// or https://"),

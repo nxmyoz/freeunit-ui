@@ -59,7 +59,8 @@ If you cannot satisfy points 1, 2 and 4, do not deploy this.
 - Configuration path segments from URLs are validated, not escaped: empty and relative segments
   are rejected before a control API path is built.
 - Responses are sent with `Cache-Control: no-store`, since pages contain server configuration.
-- Deploy hooks are off by default and restart only; see below.
+- Deploy hooks are off by default and restart only; a hook may additionally ask a separate
+  service for a deploy, which this interface never carries out itself. See below.
 
 ## Deploy hooks
 
@@ -67,8 +68,9 @@ Hooks (`FREEUNIT_UI_ENABLE_HOOKS`, off by default) let a script restart named ap
 a bearer token. They are a second way in, with a deliberately small reach:
 
 - **What a stolen token buys:** restarting the applications its hook lists, at most once per
-  `min_interval` per application. Not reading or changing configuration, not restarting anything
-  else, not the interface: the hook routes are handed a `UnitRestartClient`, which has no method
+  `min_interval` per application - and, for a hook with `deploy = true`, requesting deploys of
+  them (see [Deploy requests](#deploy-requests)). Not reading or changing configuration, not
+  restarting anything else, not the interface: the hook routes are handed a `UnitRestartClient`, which has no method
   that stores anything, and the hooks-only application has no other route at all. Restarting is
   an availability risk, not a confidentiality or integrity one - which is why the limit exists.
 - **Tokens** are 256 random bits (`freeunit-ui hook-token`), one per hook, two hooks may not
@@ -92,6 +94,42 @@ a bearer token. They are a second way in, with a deliberately small reach:
   kernel reports it. Never the token or its digest. Caller-chosen names are length-bounded there.
 - **Health check.** It requests a URL from the hooks file, which only root writes; it ignores
   proxy variables, follows no redirect, and never reads the response body.
+
+## Deploy requests
+
+A hook with `deploy = true` may ask for one of its applications to be deployed at a git ref. This
+process is root-equivalent towards unitd and must not also become a way to run code on the host,
+so it does not deploy: it writes a request file into a spool directory, and a separate service
+running as root (the *deploy queue*, not part of this project) decides whether and how to carry it
+out, and writes a status file back.
+
+- **What a stolen deploy token can do:** request deploys of the applications its hook names, of
+  refs the queue allows for those applications - at most once per `min_interval` per
+  application - and read the status of the requests its hook made, including the end of the
+  deployment's log. It still restarts those applications, as any hook token does.
+- **What it cannot do:** choose the code (the queue resolves the ref in the host's own repository;
+  the caller sends a name, never content or a URL), run a command, pass anything to a shell, name
+  a host path, or reach unitd - the deploy routes have no control API client at all. It cannot
+  read other hooks' requests, nor list or read the spool.
+- **The ref** is checked before anything is written: a string of at most 200 characters, a full
+  `refs/heads/` or `refs/tags/` ref of letters, digits and `. _ / + -`, without `..`, `//`, a part
+  starting with `.` or ending in `.lock`, or a trailing `/` or `.`. The body may carry nothing
+  else, and at most 1024 bytes.
+- **The spool.** `requests/` is root:freeunit-ui `0730`: this service can create files there but
+  not list or read them, so it cannot learn of or tamper with other pending requests by name. A
+  request is written under a temporary name with `O_CREAT|O_EXCL|O_NOFOLLOW`, mode `0640`,
+  `fsync`ed, then renamed into place, so the queue never reads half of one; it is compact JSON
+  with a fixed set of keys, at most 4096 bytes, and the id is 128 random bits. `status/` is
+  root:freeunit-ui `0750`, written only by root; a status file is passed to the CI only when it
+  names the application in the URL, and only if it is a JSON object of at most 1 MiB.
+- **The queue is the second boundary.** Everything in a request was written by an unprivileged
+  account, and the queue must treat it so: check the file's owner and type, every key again, and
+  its own policy of which refs each application may be deployed from. docs/deployment.md has the
+  contract. A compromise of freeunit-ui then buys requests the queue's policy already allows.
+- **Rate limit and audit** as for restarts: per application across every worker and both services,
+  counted separately from restarts, fail-closed when the state cannot be locked; every request and
+  every status poll is an audit line with the hook, application, ref, request id and outcome, never
+  the token.
 
 ## What has been reviewed
 

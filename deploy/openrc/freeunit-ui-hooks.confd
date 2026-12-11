@@ -22,3 +22,7 @@ FREEUNIT_UI_HOOKS_FILE="/etc/freeunit-ui/hooks.toml"
 # Must be the same directory the freeunit-ui service uses, so both see the same
 # last restart of each application: for the rate limit, and for the overview.
 FREEUNIT_UI_STATE_DIR="/var/lib/freeunit-ui"
+
+# Where hooks with deploy = true leave deploy requests for the deploy queue
+# (docs/deployment.md, "Deploy requests"). The same for both services.
+#FREEUNIT_UI_DEPLOY_SPOOL="/var/spool/unit-deploy"

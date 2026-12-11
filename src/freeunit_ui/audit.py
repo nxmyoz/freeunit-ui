@@ -14,6 +14,8 @@ Deploy hook calls are recorded on the same logger, refused ones included, with
 the hook, the application, the outcome and the health check - never the token,
 nor its digest. Their ``who`` is the hook, never an identity header: the token
 is what authenticated them, and a header on that path is the caller's claim.
+Deploy requests (``action`` ``deploy``) and polls of their status
+(``deploy-status``) add the ref and the request id.
 """
 
 from __future__ import annotations
@@ -88,8 +90,8 @@ def record(
     _emit(entry)
 
 
-#: Longest caller-chosen string (a hook or application name from the URL) kept
-#: in a line, so a refused request cannot fill the log.
+#: Longest caller-chosen string (a hook or application name from the URL, a ref
+#: or request id) kept in a line, so a refused request cannot fill the log.
 _MAX_NAME = 128
 
 
@@ -123,33 +125,44 @@ def record_hook(
     outcome: str,
     *,
     authenticated: bool,
+    action: str = "restart",
     health: str | None = None,
     detail: str | None = None,
+    ref: str | None = None,
+    request_id: str | None = None,
 ) -> None:
     """Log one deploy hook call, whatever became of it.
 
     Args:
         hook: The hook named in the URL; for a refused call, as the caller gave it.
         application: The application named in the URL.
-        outcome: ``restarted``, ``unauthorized``, ``forbidden``, ``rate limited``...
+        outcome: ``restarted``, ``requested``, ``queued``, ``unauthorized``,
+            ``forbidden``, ``rate limited``...
         authenticated: Whether the token matched; only then is the hook ``who``.
+        action: ``restart``, ``deploy`` or ``deploy-status``.
         health: ``ok``, ``failed`` or ``skipped``, once a restart happened.
-        detail: unitd's own message, for a failure.
+        detail: unitd's own message, or the reason a request was refused.
+        ref: The git ref a deploy request asked for, as the caller sent it.
+        request_id: The deploy request created or asked about.
     """
     entry: dict[str, Any] = {
         "who": f"hook:{hook}" if authenticated else None,
         "remote": request.remote_addr,
-        "action": "restart",
+        "action": action,
         "via": "hook",
         "hook": _bounded(hook),
         "target": _bounded(application),
-        "outcome": outcome,
+        "outcome": _bounded(outcome),
     }
     uid = peer_uid()
     if uid is not None:
         entry["peer_uid"] = uid
     if health is not None:
         entry["health"] = health
+    if ref is not None:
+        entry["ref"] = _bounded(ref)
+    if request_id is not None:
+        entry["id"] = _bounded(request_id)
     if detail:
         entry["detail"] = detail
     _emit(entry)

@@ -8,7 +8,16 @@ from urllib.parse import urlsplit
 
 from flask import Blueprint, render_template
 
-from freeunit_ui.extensions import get_client, get_restart_log, get_settings, get_snapshots
+from freeunit_ui.deploys import ShownDeploy
+from freeunit_ui.extensions import (
+    get_client,
+    get_deploy_log,
+    get_hooks,
+    get_restart_log,
+    get_settings,
+    get_snapshots,
+    get_spool,
+)
 from freeunit_ui.health import ConfigAlarm, config_alarm, missing_modules
 from freeunit_ui.redact import redact
 from freeunit_ui.references import analyse
@@ -61,6 +70,11 @@ def newest_snapshot() -> tuple[Snapshot | None, Any]:
         return snapshots[0], snapshots[0].load()
     except SnapshotError:
         return snapshots[0], None
+
+
+def last_deploys() -> dict[str, ShownDeploy]:
+    """The last deploy request of each application, with the queue's word on it."""
+    return get_deploy_log().shown(get_spool())
 
 
 def running_alarm(running: Any) -> ConfigAlarm | None:
@@ -118,12 +132,15 @@ def dashboard() -> str:
     newest, newest_document = newest_snapshot()
     restarted = notices.pop("restarted")
     restarts = get_restart_log().read()
+    deploys = last_deploys()
     return render_template(
         "dashboard.html",
         restarts=restarts,
         # Shown wherever something here can restart, and wherever something
         # else (the hooks service, say) has: the state is shared.
         show_restarts=settings.enable_writes or settings.enable_hooks or bool(restarts),
+        deploys=deploys,
+        show_deploys=bool(deploys) or (settings.enable_hooks and get_hooks().deploys),
         status=status,
         certificate_count=len(certificates),
         expiring=expiring,
@@ -167,6 +184,7 @@ def config(subpath: str = "") -> str:
     return render_template(
         "config.html",
         last_restart=get_restart_log().read().get(segments[1]) if is_application else None,
+        last_deploy=last_deploys().get(segments[1]) if is_application else None,
         segments=segments,
         crumbs=breadcrumbs(segments),
         children=children,

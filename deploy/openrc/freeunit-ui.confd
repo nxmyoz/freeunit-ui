@@ -28,3 +28,5 @@ FREEUNIT_UI_ENABLE_WRITES="false"
 # "Remote CI"). Local deploy jobs use the freeunit-ui-hooks service instead.
 FREEUNIT_UI_ENABLE_HOOKS="false"
 #FREEUNIT_UI_HOOKS_FILE="/etc/freeunit-ui/hooks.toml"
+# Deploy requests, and the overview's "Last deploy request"; as in freeunit-ui-hooks.
+#FREEUNIT_UI_DEPLOY_SPOOL="/var/spool/unit-deploy"
